@@ -154,6 +154,7 @@ ADMIN_AREA_KEYS = frozenset(
         "agents",
         "automations",
         "leads",
+        "billing",
     },
 )
 

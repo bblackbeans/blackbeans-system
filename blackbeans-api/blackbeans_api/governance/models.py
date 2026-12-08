@@ -60,6 +60,10 @@ class ServiceCatalog(models.Model):
     description = TextField(blank=True, default="")
     is_active = models.BooleanField(default=True)
     display_order = models.PositiveIntegerField(default=100)
+    category = CharField(max_length=120, blank=True, default="")
+    base_price = DecimalField(max_digits=12, decimal_places=2, default=0)
+    sla_days = models.PositiveIntegerField(null=True, blank=True)
+    deliverables = TextField(blank=True, default="")
     created_at = DateTimeField(auto_now_add=True)
     updated_at = DateTimeField(auto_now=True)
 
@@ -80,6 +84,12 @@ class ClientContract(models.Model):
         CLOSED = "closed", _("Closed")
         CANCELLED = "cancelled", _("Cancelled")
 
+    class PipelineStage(models.TextChoices):
+        PROSPECTING = "prospecting", _("Prospecting")
+        PROPOSAL = "proposal", _("Proposal sent")
+        REVIEW = "review", _("Pre-signature review")
+        SIGNED = "signed", _("Signed")
+
     class PaymentMethod(models.TextChoices):
         BOLETO = "boleto", _("Boleto")
         TRANSFER = "transfer", _("Transfer")
@@ -95,6 +105,18 @@ class ClientContract(models.Model):
     payment_other = CharField(max_length=255, blank=True, default="")
     status = CharField(max_length=24, choices=Status.choices, default=Status.DRAFT)
     notes = TextField(blank=True, default="")
+    # CRM/Faturamento (vindo do Little B)
+    project_code = CharField(max_length=32, unique=True, null=True, blank=True)
+    pipeline_stage = CharField(max_length=16, choices=PipelineStage.choices, default=PipelineStage.PROSPECTING)
+    has_cbs = models.BooleanField(default=False)
+    emits_debit_note = models.BooleanField(default=False)
+    contract_body = TextField(blank=True, default="")
+    electronic_acceptance = models.BooleanField(default=False)
+    auth_method = CharField(max_length=120, blank=True, default="")
+    custom_clauses = TextField(blank=True, default="")
+    signature_emails = TextField(blank=True, default="")
+    signed_at = DateTimeField(null=True, blank=True)
+    seal_hash = CharField(max_length=64, blank=True, default="")
     created_by = ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -136,6 +158,11 @@ class ContractServiceLine(models.Model):
     starts_on = DateField(null=True, blank=True)
     ends_on = DateField(null=True, blank=True)
     notes = TextField(blank=True, default="")
+    sid_code = CharField(max_length=16, unique=True, null=True, blank=True)
+    custom_title = CharField(max_length=255, blank=True, default="")
+    deliverables = TextField(blank=True, default="")
+    sla_days = models.PositiveIntegerField(null=True, blank=True)
+    first_due_date = DateField(null=True, blank=True)
     created_at = DateTimeField(auto_now_add=True)
     updated_at = DateTimeField(auto_now=True)
 

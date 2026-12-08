@@ -32,8 +32,6 @@ import {
   ThunderboltOutlined,
   SettingOutlined,
   ShopOutlined,
-  ShoppingCartOutlined,
-  TagsOutlined,
   StockOutlined,
   TeamOutlined,
   UnorderedListOutlined,
@@ -100,6 +98,7 @@ import { AutomationsPanel } from "@/components/automations/AutomationsPanel";
 import { ApiTokensPanel } from "@/components/account/ApiTokensPanel";
 import { TaskIntakePanel } from "@/components/intake/TaskIntakePanel";
 import { LeadsPanel } from "@/components/leads/LeadsPanel";
+import { CrmPanel, type CrmSection } from "@/components/crm/CrmPanel";
 import { SprintPanel } from "@/components/sprints/SprintPanel";
 import { BB_THEME_EVENT, setBbTheme } from "@/components/providers";
 import MondayComposer, {
@@ -176,6 +175,7 @@ const HELP_TIPS = {
   menuClients: "Cadastro global de clientes (CNPJ, contato, e-mails financeiros).",
   menuServices: "Catalogo de servicos usado em vendas e contratos.",
   menuSales: "Wizard de venda/contrato; ao confirmar pode gerar estrutura de projeto.",
+  menuCrm: "Clientes, servicos, pipeline de vendas, minuta e assinatura, cobrancas, DRE e metas.",
   menuUsers: "Gestao de usuarios, permissoes e vinculos.",
   menuStatus: "Paleta e rotulos dos status de tarefas em todo o sistema.",
   menuStats: "Indicadores e visao consolidada da operacao.",
@@ -508,6 +508,10 @@ type ServiceCatalogItem = {
   description: string;
   is_active: boolean;
   display_order: number;
+  category?: string;
+  base_price?: string;
+  sla_days?: number | null;
+  deliverables?: string;
 };
 
 type ContractServiceLineItem = {
@@ -522,6 +526,11 @@ type ContractServiceLineItem = {
   starts_on?: string | null;
   ends_on?: string | null;
   notes?: string;
+  sid_code?: string | null;
+  custom_title?: string;
+  deliverables?: string;
+  sla_days?: number | null;
+  first_due_date?: string | null;
 };
 
 type ContractItem = {
@@ -538,6 +547,12 @@ type ContractItem = {
   service_lines: ContractServiceLineItem[];
   created_at?: string;
   updated_at?: string;
+  project_code?: string | null;
+  pipeline_stage?: string;
+  has_cbs?: boolean;
+  emits_debit_note?: boolean;
+  signed_at?: string | null;
+  total_amount?: string;
 };
 
 type AuthStep = "credentials" | "2fa";
@@ -575,7 +590,9 @@ type MenuKey =
   | "sprint"
   | "projects"
   | "workspaces"
-  | "client-requests";
+  | "client-requests"
+  | "crm"
+  | "billing";
 
 const MENU_KEYS: MenuKey[] = [
   "dashboard",
@@ -600,6 +617,7 @@ const MENU_KEYS: MenuKey[] = [
   "projects",
   "workspaces",
   "client-requests",
+  "crm",
 ];
 const RESTRICTED_ADMIN_KEYS: MenuKey[] = [
   "tasks",
@@ -618,7 +636,22 @@ const RESTRICTED_ADMIN_KEYS: MenuKey[] = [
   "task-intake",
   "workspaces",
   "client-requests",
+  "crm",
 ];
+
+/** Areas que compoem a pagina CRM e Faturamento (Administracao). */
+const CRM_AREA_KEYS: MenuKey[] = ["clients", "services", "sales", "billing"];
+type CrmTabKey =
+  | "dashboard"
+  | "pipeline"
+  | "clients"
+  | "services"
+  | "sales"
+  | "documents"
+  | "receivables"
+  | "expenses"
+  | "goals"
+  | "settings";
 
 /** Areas do submenu Administracao liberaveis para colaborador. */
 const GRANTABLE_ADMIN_AREA_OPTIONS: { value: MenuKey; label: string }[] = [
@@ -626,6 +659,7 @@ const GRANTABLE_ADMIN_AREA_OPTIONS: { value: MenuKey; label: string }[] = [
   { value: "client-requests", label: "Pedidos de clientes" },
   { value: "services", label: "Servicos" },
   { value: "sales", label: "Venda" },
+  { value: "billing", label: "Faturamento (painel, cobrancas, DRE, metas)" },
   { value: "users", label: "Usuarios" },
   { value: "status-config", label: "Status globais" },
   { value: "stats", label: "Estatisticas" },
@@ -1715,10 +1749,19 @@ function contractToEditFormValues(contract: ContractItem) {
     emits_invoice: contract.emits_invoice,
     has_iss_retention: contract.has_iss_retention,
     has_inss_retention: contract.has_inss_retention,
+    has_cbs: Boolean(contract.has_cbs),
+    emits_debit_note: Boolean(contract.emits_debit_note),
+    is_signed: Boolean(contract.signed_at),
     payment_method: contract.payment_method,
     payment_other: contract.payment_other ?? "",
     notes: contract.notes ?? "",
     service_lines: (contract.service_lines ?? []).map((line) => ({
+      id: line.id,
+      sid_code: line.sid_code ?? undefined,
+      custom_title: line.custom_title ?? "",
+      deliverables: line.deliverables ?? "",
+      sla_days: line.sla_days ?? undefined,
+      first_due_date: line.first_due_date ?? undefined,
       service: line.service_id ?? line.service ?? "",
       service_type: line.service_type,
       amount: line.amount,
@@ -1749,7 +1792,13 @@ function buildContractPatchBody(values: Record<string, unknown>) {
       service_type: serviceType,
       amount: normalizedAmount,
       notes: String(record.notes ?? "").trim(),
+      custom_title: String(record.custom_title ?? "").trim(),
+      deliverables: String(record.deliverables ?? "").trim(),
+      first_due_date: String(record.first_due_date ?? "").trim() || null,
+      sla_days: record.sla_days === undefined || record.sla_days === null || record.sla_days === "" ? null : Number(record.sla_days),
     };
+    // id preserva o SId, as cobrancas e os projetos ja ligados a linha.
+    if (record.id) payload.id = String(record.id);
     if (serviceType === "recurring") {
       payload.recurrence = String(record.recurrence ?? "").trim();
       payload.recurrence_other = String(record.recurrence_other ?? "").trim();
@@ -1758,15 +1807,18 @@ function buildContractPatchBody(values: Record<string, unknown>) {
     }
     return payload;
   });
-  return {
+  const body: Record<string, unknown> & { service_lines: Array<Record<string, unknown>> } = {
     emits_invoice: Boolean(values.emits_invoice),
     has_iss_retention: Boolean(values.has_iss_retention),
     has_inss_retention: Boolean(values.has_inss_retention),
+    has_cbs: Boolean(values.has_cbs),
+    emits_debit_note: Boolean(values.emits_debit_note),
     payment_method: paymentMethod,
     payment_other: paymentMethod === "other" ? String(values.payment_other ?? "").trim() : "",
     notes: String(values.notes ?? "").trim(),
     service_lines: serviceLines,
   };
+  return body;
 }
 
 type NewSaleWizardValidation = {
@@ -1829,6 +1881,8 @@ function buildNewSaleWizardValidation(
       };
       const notes = String(record?.notes ?? "").trim();
       if (notes) payload.notes = notes;
+      const firstDue = String(record?.first_due_date ?? "").trim();
+      if (firstDue) payload.first_due_date = firstDue;
       if (serviceType === "recurring") {
         payload.recurrence = String(record?.recurrence ?? "").trim();
         const recurrenceOther = String(record?.recurrence_other ?? "").trim();
@@ -2598,6 +2652,9 @@ export function AppShell() {
   const [taskSubtasks, setTaskSubtasks] = useState<TaskItem[]>([]);
   const [taskDetailsLoading, setTaskDetailsLoading] = useState(false);
   const openTaskSeqRef = useRef(0);
+  // Id da tarefa aberta no drawer: recarregar a mesma tarefa nao pode apagar o que a pessoa esta digitando.
+  const openTaskIdRef = useRef<string | null>(null);
+  const unauthorizedRecoveryRef = useRef<Promise<void> | null>(null);
   const [subtasksByParentId, setSubtasksByParentId] = useState<Record<string, TaskItem[]>>({});
   const [expandedTaskKeysByBoardId, setExpandedTaskKeysByBoardId] = useState<Record<string, string[]>>({});
   const [boardListTablePageByBoardId, setBoardListTablePageByBoardId] = useState<Record<string, number>>({});
@@ -2681,6 +2738,9 @@ export function AppShell() {
   const [clientDetailData, setClientDetailData] = useState<Record<string, unknown> | null>(null);
   const [serviceCatalog, setServiceCatalog] = useState<ServiceCatalogItem[]>([]);
   const [contracts, setContracts] = useState<ContractItem[]>([]);
+  const [crmTab, setCrmTab] = useState<CrmTabKey>("pipeline");
+  const [crmDocumentContractId, setCrmDocumentContractId] = useState<string | null>(null);
+  const [crmRefreshSignal, setCrmRefreshSignal] = useState(0);
   const [workspaces, setWorkspaces] = useState<Record<string, unknown>[]>([]);
   const [portfolios, setPortfolios] = useState<Record<string, unknown>[]>([]);
   const [projects, setProjects] = useState<Record<string, unknown>[]>([]);
@@ -2831,8 +2891,13 @@ export function AppShell() {
     return profileHint.includes("admin");
   }, [profileResult, token]);
   const canAccessAdminArea = useCallback(
-    (key: MenuKey) => {
+    (key: MenuKey): boolean => {
       if (isAdmin) return true;
+      if (key === "crm") {
+        if (!meAdminAreaAccess) return false;
+        if (meAdminAreaAccess.all) return true;
+        return CRM_AREA_KEYS.some((area) => meAdminAreaAccess.area_keys.includes(area));
+      }
       if (!GRANTABLE_ADMIN_AREA_KEYS.has(key)) return false;
       if (!meAdminAreaAccess) return false;
       if (meAdminAreaAccess.all) return true;
@@ -2846,8 +2911,8 @@ export function AppShell() {
   const menuItems = useMemo<NonNullable<MenuProps["items"]>>(
     () => {
       const adminChildren: NonNullable<MenuProps["items"]> = [
-        canAccessAdminArea("clients")
-          ? { key: "clients", icon: <ShopOutlined />, label: menuLabel("Clientes", HELP_TIPS.menuClients) }
+        canAccessAdminArea("crm")
+          ? { key: "crm", icon: <ShopOutlined />, label: menuLabel("CRM e Faturamento", HELP_TIPS.menuCrm) }
           : null,
         canAccessAdminArea("client-requests")
           ? {
@@ -2855,12 +2920,6 @@ export function AppShell() {
               icon: <CommentOutlined />,
               label: menuLabel("Pedidos de clientes", HELP_TIPS.menuClientRequests),
             }
-          : null,
-        canAccessAdminArea("services")
-          ? { key: "services", icon: <TagsOutlined />, label: menuLabel("Servicos", HELP_TIPS.menuServices) }
-          : null,
-        canAccessAdminArea("sales")
-          ? { key: "sales", icon: <ShoppingCartOutlined />, label: menuLabel("Venda", HELP_TIPS.menuSales) }
           : null,
         canAccessAdminArea("users")
           ? { key: "users", icon: <TeamOutlined />, label: menuLabel("Usuarios", HELP_TIPS.menuUsers) }
@@ -3181,7 +3240,7 @@ export function AppShell() {
     const blocked =
       RESTRICTED_ADMIN_KEYS.includes(nextKey) &&
       !(
-        GRANTABLE_ADMIN_AREA_KEYS.has(nextKey)
+        GRANTABLE_ADMIN_AREA_KEYS.has(nextKey) || nextKey === "crm"
           ? grantsPending || canAccessAdminArea(nextKey)
           : isAdmin
       );
@@ -3265,28 +3324,16 @@ export function AppShell() {
                 onClick: () => navigateTo("status-config"),
               },
               {
-                key: "clients",
+                key: "crm",
                 icon: <ShopOutlined />,
-                label: "Clientes",
-                onClick: () => navigateTo("clients"),
+                label: "CRM e Faturamento",
+                onClick: () => navigateTo("crm"),
               },
               {
                 key: "client-requests",
                 icon: <CommentOutlined />,
                 label: "Pedidos de clientes",
                 onClick: () => navigateTo("client-requests"),
-              },
-              {
-                key: "services",
-                icon: <TagsOutlined />,
-                label: "Servicos",
-                onClick: () => navigateTo("services"),
-              },
-              {
-                key: "sales",
-                icon: <ShoppingCartOutlined />,
-                label: "Venda",
-                onClick: () => navigateTo("sales"),
               },
               {
                 key: "admin-ops",
@@ -4878,10 +4925,76 @@ export function AppShell() {
       canAccessAdminArea("services") ||
       canAccessAdminArea("sales");
     if (!canCrud) return;
-    if (activeKey === "clients" || activeKey === "services" || activeKey === "sales") {
+    if (activeKey === "crm" && (crmTab === "clients" || crmTab === "services" || crmTab === "sales")) {
       fetchCrudData().catch(() => undefined);
     }
-  }, [activeKey, canAccessAdminArea, fetchCrudData, isAdmin, token]);
+  }, [activeKey, canAccessAdminArea, crmTab, fetchCrudData, isAdmin, token]);
+
+  // Clientes, Servicos e Venda viraram abas de "CRM e Faturamento": links antigos (#clients etc.) caem na aba certa.
+  useEffect(() => {
+    if (activeKey !== "clients" && activeKey !== "services" && activeKey !== "sales") return;
+    const legacy = activeKey;
+    queueMicrotask(() => {
+      setCrmTab(legacy);
+      setActiveKey("crm");
+      if (typeof window !== "undefined") window.history.replaceState(null, "", "#crm");
+    });
+  }, [activeKey]);
+
+  useEffect(() => {
+    queueMicrotask(() => setCrmRefreshSignal((value) => value + 1));
+  }, [contracts]);
+
+  // Aba inicial do CRM conforme as areas liberadas para o usuario.
+  useEffect(() => {
+    if (activeKey !== "crm") return;
+    const tabArea: Record<CrmTabKey, MenuKey | "any"> = {
+      dashboard: "billing",
+      pipeline: "sales",
+      clients: "clients",
+      services: "services",
+      sales: "sales",
+      documents: "sales",
+      receivables: "billing",
+      expenses: "billing",
+      goals: "billing",
+      settings: "any",
+    };
+    const allowed = (tab: CrmTabKey) => tabArea[tab] === "any" || canAccessAdminArea(tabArea[tab] as MenuKey);
+    if (allowed(crmTab)) return;
+    const order: CrmTabKey[] = ["dashboard", "pipeline", "clients", "services", "sales", "receivables"];
+    const next = order.find(allowed);
+    if (next) queueMicrotask(() => setCrmTab(next));
+  }, [activeKey, canAccessAdminArea, crmTab]);
+
+  const openNewSaleWizard = useCallback(() => {
+    setNewSaleWizardStep(0);
+    newSaleWizardForm.resetFields();
+    const initialWizardValues = {
+      use_existing_client: false,
+      emits_invoice: true,
+      has_iss_retention: false,
+      has_inss_retention: false,
+      payment_method: "boleto",
+      service_lines: [{ service_type: "one_off", amount: "0.00" }],
+    };
+    newSaleWizardForm.setFieldsValue(initialWizardValues);
+    newSaleWizardValuesRef.current = initialWizardValues;
+    setNewSaleWizardOpen(true);
+  }, [newSaleWizardForm]);
+
+  const openEditContract = useCallback(
+    async (contractId: string) => {
+      const response = await apiRequest<{ contract: ContractItem }>(`/contracts/${contractId}`, { token });
+      if (!response.ok || !response.data?.contract) {
+        apiMessage.error(extractApiErrorMessage(response.error, "Falha ao carregar venda."));
+        return;
+      }
+      editContractForm.setFieldsValue(contractToEditFormValues(response.data.contract));
+      setEditContractId(response.data.contract.id);
+    },
+    [apiMessage, editContractForm, token],
+  );
 
   useEffect(() => {
     if (!token || activeKey !== "profile") return;
@@ -4913,6 +5026,9 @@ export function AppShell() {
   useEffect(() => {
     if (!token || !refreshToken) return;
     const intervalId = window.setInterval(() => {
+      // So renova quando faltar pouco para expirar. Renovar a cada 5 min trocava o token e
+      // fazia a tela inteira recarregar sozinha (listas, filtros e campos em edicao).
+      if (!isTokenExpired(token, Date.now() + 30 * 60 * 1000)) return;
       silentRefresh().catch(() => undefined);
     }, 5 * 60 * 1000);
     return () => {
@@ -5881,35 +5997,43 @@ export function AppShell() {
   }
 
   async function openTask(task: TaskItem, focusTab: TaskDrawerTab = "comments") {
+    // Mesma tarefa ja aberta (cronometro, status, grupo): so recarrega os dados.
+    // Nao zera comentario em digitacao, resposta/edicao em andamento nem campos do formulario.
+    const isRefresh = Boolean(selectedTask) && openTaskIdRef.current === task.id;
+    openTaskIdRef.current = task.id;
     setSelectedTask(task);
-    setTaskDrawerTab(focusTab);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", `#task/${task.id}`);
     }
-    setTaskCommentReplyTo(null);
-    setTaskCommentEditingId(null);
-    setTaskCommentEditingContent("");
-    setTaskCommentDraft("");
-    setTaskCommentFiles([]);
-    setTaskSubtasks([]);
-    setTaskComments([]);
-    setTaskActivity([]);
-    setTaskSummary({ total_seconds: 0, logs: [] });
     const openSeq = ++openTaskSeqRef.current;
-    setTaskDetailsLoading(true);
-    taskDetailsForm.setFieldsValue({
-      title: task.title,
-      description: task.description ?? "",
-      status: task.status,
-      priority: task.priority,
-      effort_points: coerceEffortHours(task.effort_points ?? 0),
-      assignee_id: task.assignee_id ?? undefined,
-      start_date: toDateInputValue(task.start_date) || undefined,
-      end_date: toDateInputValue(task.end_date) || undefined,
-      is_recurring: Boolean(task.is_recurring),
-      always_in_sprint: Boolean(task.always_in_sprint),
-      recurrence_frequency: task.recurrence_frequency || undefined,
-    });
+    if (isRefresh) {
+      taskDetailsForm.setFieldsValue({ status: task.status });
+    } else {
+      setTaskDrawerTab(focusTab);
+      setTaskCommentReplyTo(null);
+      setTaskCommentEditingId(null);
+      setTaskCommentEditingContent("");
+      setTaskCommentDraft("");
+      setTaskCommentFiles([]);
+      setTaskSubtasks([]);
+      setTaskComments([]);
+      setTaskActivity([]);
+      setTaskSummary({ total_seconds: 0, logs: [] });
+      setTaskDetailsLoading(true);
+      taskDetailsForm.setFieldsValue({
+        title: task.title,
+        description: task.description ?? "",
+        status: task.status,
+        priority: task.priority,
+        effort_points: coerceEffortHours(task.effort_points ?? 0),
+        assignee_id: task.assignee_id ?? undefined,
+        start_date: toDateInputValue(task.start_date) || undefined,
+        end_date: toDateInputValue(task.end_date) || undefined,
+        is_recurring: Boolean(task.is_recurring),
+        always_in_sprint: Boolean(task.always_in_sprint),
+        recurrence_frequency: task.recurrence_frequency || undefined,
+      });
+    }
     void hydrateTaskAssigneePickList();
     void fetchNotificationSubscriptions();
     const [activityResp, summaryResp, groupsResp, commentsResp, subtasksResp] = await Promise.all([
@@ -6315,19 +6439,9 @@ export function AppShell() {
       applyUpdatedTaskLocally(nextTask);
       setSelectedTask(nextTask);
       if (options?.refreshDrawer !== false) {
-        taskDetailsForm.setFieldsValue({
-          title: nextTask.title,
-          description: nextTask.description ?? "",
-          status: nextTask.status,
-          priority: nextTask.priority,
-          effort_points: coerceEffortHours(nextTask.effort_points ?? 0),
-          assignee_id: nextTask.assignee_id ?? undefined,
-          start_date: toDateInputValue(nextTask.start_date) || undefined,
-          end_date: toDateInputValue(nextTask.end_date) || undefined,
-          is_recurring: Boolean(nextTask.is_recurring),
-          always_in_sprint: Boolean(nextTask.always_in_sprint),
-          recurrence_frequency: nextTask.recurrence_frequency || undefined,
-        });
+        // Acoes do drawer (cronometro, concluir, status) so mudam o status: nao sobrescreve
+        // titulo/descricao que a pessoa pode estar editando sem salvar.
+        taskDetailsForm.setFieldsValue({ status: nextTask.status });
       }
     }
     await fetchTasks();
@@ -7187,12 +7301,28 @@ export function AppShell() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onUnauthorized = () => {
-      apiMessage.error("Autenticacao necessaria. Entre novamente.");
-      handleLogout();
+      // Token vencido (ex.: computador suspenso) mas refresh ainda valido: renova em vez de
+      // derrubar a sessao e perder o que estava aberto. Varias 401 juntas viram uma tentativa so.
+      if (unauthorizedRecoveryRef.current) return;
+      unauthorizedRecoveryRef.current = silentRefresh()
+        .catch(() => false)
+        .then((renewed) => {
+          if (renewed) {
+            apiMessage.warning("Sua sessao foi renovada. Se algo nao salvou, tente de novo.");
+            return;
+          }
+          apiMessage.error("Autenticacao necessaria. Entre novamente.");
+          handleLogout();
+        })
+        .finally(() => {
+          window.setTimeout(() => {
+            unauthorizedRecoveryRef.current = null;
+          }, 5000);
+        });
     };
     window.addEventListener("bb:unauthorized", onUnauthorized);
     return () => window.removeEventListener("bb:unauthorized", onUnauthorized);
-  }, [apiMessage, handleLogout]);
+  }, [apiMessage, handleLogout, silentRefresh]);
 
   useEffect(() => {
     // So limpa hash apos hidratar sessao e sem token (logout real).
@@ -10018,7 +10148,58 @@ export function AppShell() {
                   </Row>
                 )}
 
-                {activeKey === "clients" && canAccessAdminArea("clients") && (
+                {activeKey === "crm" && canAccessAdminArea("crm") && (
+                  <Card
+                    title="CRM e Faturamento"
+                    style={{ marginBottom: 12 }}
+                    styles={{ body: { paddingBottom: 0 } }}
+                  >
+                    <Tabs
+                      activeKey={crmTab}
+                      onChange={(key) => setCrmTab(key as CrmTabKey)}
+                      items={(
+                        [
+                          { key: "dashboard", label: "Painel", area: "billing" },
+                          { key: "pipeline", label: "Pipeline", area: "sales" },
+                          { key: "clients", label: "Clientes", area: "clients" },
+                          { key: "services", label: "Servicos", area: "services" },
+                          { key: "sales", label: "Vendas", area: "sales" },
+                          { key: "documents", label: "Minuta e assinatura", area: "sales" },
+                          { key: "receivables", label: "Cobrancas", area: "billing" },
+                          { key: "expenses", label: "Custos e despesas", area: "billing" },
+                          { key: "goals", label: "Metas", area: "billing" },
+                          { key: "settings", label: "Configuracao", area: "any" },
+                        ] as Array<{ key: CrmTabKey; label: string; area: MenuKey | "any" }>
+                      )
+                        .filter((tab) => (tab.area === "any" ? true : canAccessAdminArea(tab.area)))
+                        .map((tab) => ({ key: tab.key, label: tab.label }))}
+                    />
+                  </Card>
+                )}
+                {activeKey === "crm" &&
+                  canAccessAdminArea("crm") &&
+                  token &&
+                  !["clients", "services", "sales"].includes(crmTab) &&
+                  (crmTab === "settings" ||
+                    canAccessAdminArea(
+                      ["dashboard", "receivables", "expenses", "goals"].includes(crmTab) ? "billing" : "sales",
+                    )) && (
+                    <CrmPanel
+                      token={token}
+                      section={crmTab as CrmSection}
+                      canSales={canAccessAdminArea("sales")}
+                      canBilling={canAccessAdminArea("billing")}
+                      documentContractId={crmDocumentContractId}
+                      onOpenDocument={(contractId) => {
+                        setCrmDocumentContractId(contractId);
+                        setCrmTab("documents");
+                      }}
+                      onEditContract={(contractId) => void openEditContract(contractId)}
+                      onNewSale={openNewSaleWizard}
+                      refreshSignal={crmRefreshSignal}
+                    />
+                  )}
+                {activeKey === "crm" && crmTab === "clients" && canAccessAdminArea("clients") && (
                   <Card
                     title="Clientes"
                     extra={
@@ -10140,6 +10321,13 @@ export function AppShell() {
                                       contact_name: String(row.contact_name ?? ""),
                                       financial_emails: String(row.financial_emails ?? ""),
                                       description: String(row.description ?? ""),
+                                      email: String(row.email ?? ""),
+                                      phone: String(row.phone ?? ""),
+                                      representative_name: String(row.representative_name ?? ""),
+                                      fiscal_nf: row.fiscal_nf !== false,
+                                      fiscal_iss: Boolean(row.fiscal_iss),
+                                      fiscal_cbs: Boolean(row.fiscal_cbs),
+                                      fiscal_nd: Boolean(row.fiscal_nd),
                                       portal_username: String(row.portal_username ?? ""),
                                       portal_enabled: Boolean(row.portal_enabled),
                                       portal_password: undefined,
@@ -10186,7 +10374,7 @@ export function AppShell() {
                     />
                   </Card>
                 )}
-                {activeKey === "services" && canAccessAdminArea("services") && (
+                {activeKey === "crm" && crmTab === "services" && canAccessAdminArea("services") && (
                   <Card
                     title="Servicos"
                     extra={
@@ -10216,6 +10404,16 @@ export function AppShell() {
                       pagination={{ pageSize: 10 }}
                       columns={[
                         { title: "Nome", dataIndex: "name" },
+                        { title: "Categoria", dataIndex: "category", render: (v?: string) => v || "-" },
+                        {
+                          title: "Valor base",
+                          dataIndex: "base_price",
+                          render: (v?: string) =>
+                            Number(v ?? 0) > 0
+                              ? Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+                              : "-",
+                        },
+                        { title: "SLA", dataIndex: "sla_days", render: (v?: number | null) => (v ? `${v} dias` : "-") },
                         { title: "Descricao", dataIndex: "description", ellipsis: true },
                         { title: "Ordem", dataIndex: "display_order" },
                         {
@@ -10235,6 +10433,10 @@ export function AppShell() {
                                   manageServiceForm.setFieldsValue({
                                     name: row.name,
                                     description: row.description,
+                                    category: row.category ?? "",
+                                    base_price: row.base_price ?? "0.00",
+                                    sla_days: row.sla_days ?? undefined,
+                                    deliverables: row.deliverables ?? "",
                                     display_order: row.display_order,
                                     is_active: row.is_active,
                                   });
@@ -10275,7 +10477,7 @@ export function AppShell() {
                     />
                   </Card>
                 )}
-                {activeKey === "sales" && canAccessAdminArea("sales") && (
+                {activeKey === "crm" && crmTab === "sales" && canAccessAdminArea("sales") && (
                   <Card
                     title="Vendas e contratos"
                     extra={
@@ -10313,14 +10515,66 @@ export function AppShell() {
                       rowKey="id"
                       dataSource={contracts}
                       pagination={{ pageSize: 10 }}
+                      scroll={{ x: 1400 }}
                       columns={[
+                        {
+                          title: "Projeto",
+                          dataIndex: "project_code",
+                          width: 190,
+                          render: (v: string | null | undefined) => (
+                            <Typography.Text style={{ fontSize: 12, whiteSpace: "nowrap" }}>{v ?? "-"}</Typography.Text>
+                          ),
+                        },
                         { title: "Cliente", render: (row) => row.client_name ?? row.client_id },
                         {
                           title: "Status",
                           dataIndex: "status",
-                          render: (v: string) => <Tag color={v === "active" ? "success" : "default"}>{v}</Tag>,
+                          render: (v: string, row: ContractItem) =>
+                            row.signed_at && (v === "draft" || v === "submitted") ? (
+                              <Tooltip title="Contrato assinado. Clique em Confirmar para criar os projetos em Producao.">
+                                <Tag color="gold">Assinada · falta confirmar</Tag>
+                              </Tooltip>
+                            ) : (
+                            <Tag color={v === "active" ? "success" : v === "cancelled" ? "error" : "default"}>
+                              {{
+                                draft: "Rascunho",
+                                submitted: "Enviada",
+                                active: "Ativa",
+                                closed: "Encerrada",
+                                cancelled: "Cancelada",
+                              }[v] ?? v}
+                            </Tag>
+                            ),
                         },
-                        { title: "Pagamento", dataIndex: "payment_method" },
+                        {
+                          title: "Etapa",
+                          render: (row: ContractItem) =>
+                            row.status === "cancelled" ? (
+                              <Tag color="error">Cancelada</Tag>
+                            ) : row.signed_at || row.status === "active" ? (
+                              <Tag color="green">Assinado</Tag>
+                            ) : (
+                              <Tag>
+                                {{ prospecting: "Prospeccao", proposal: "Proposta", review: "Revisao" }[
+                                  row.pipeline_stage ?? ""
+                                ] ?? row.pipeline_stage ?? "-"}
+                              </Tag>
+                            ),
+                        },
+                        {
+                          title: "Total",
+                          dataIndex: "total_amount",
+                          render: (v: string | undefined) =>
+                            Number(v ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }),
+                        },
+                        {
+                          title: "Pagamento",
+                          render: (row: ContractItem) =>
+                            ({ boleto: "Boleto", transfer: "Transferencia", pix: "Pix" } as Record<string, string>)[
+                              row.payment_method
+                            ] ??
+                            (row.payment_other || row.payment_method),
+                        },
                         { title: "NF", render: (row) => (row.emits_invoice ? "Sim" : "Nao") },
                         { title: "ISS", render: (row) => (row.has_iss_retention ? "Sim" : "Nao") },
                         { title: "INSS", render: (row) => (row.has_inss_retention ? "Sim" : "Nao") },
@@ -10385,7 +10639,7 @@ export function AppShell() {
                                 size="small"
                                 danger
                                 icon={<DeleteOutlined />}
-                                disabled={row.status === "active"}
+                                disabled={row.status === "active" || Boolean(row.signed_at)}
                                 onClick={() =>
                                   openDeleteConfirmModal({
                                     title: `Excluir venda de "${row.client_name ?? row.client_id}"?`,
@@ -14273,6 +14527,13 @@ export function AppShell() {
                   contact_name: String(values.contact_name ?? ""),
                   financial_emails: String(values.financial_emails ?? ""),
                   description: values.description ?? "",
+                  email: String(values.email ?? "").trim(),
+                  phone: String(values.phone ?? "").trim(),
+                  representative_name: String(values.representative_name ?? "").trim(),
+                  fiscal_nf: values.fiscal_nf !== false,
+                  fiscal_iss: Boolean(values.fiscal_iss),
+                  fiscal_cbs: Boolean(values.fiscal_cbs),
+                  fiscal_nd: Boolean(values.fiscal_nd),
                   portal_username: String(values.portal_username ?? "").trim() || null,
                   portal_enabled: Boolean(values.portal_enabled),
                   ...portalDefaults,
@@ -14296,6 +14557,13 @@ export function AppShell() {
                   contact_name: String(values.contact_name ?? ""),
                   financial_emails: String(values.financial_emails ?? ""),
                   description: values.description ?? "",
+                  email: String(values.email ?? "").trim(),
+                  phone: String(values.phone ?? "").trim(),
+                  representative_name: String(values.representative_name ?? "").trim(),
+                  fiscal_nf: values.fiscal_nf !== false,
+                  fiscal_iss: Boolean(values.fiscal_iss),
+                  fiscal_cbs: Boolean(values.fiscal_cbs),
+                  fiscal_nd: Boolean(values.fiscal_nd),
                   portal_username: String(values.portal_username ?? "").trim() || null,
                   portal_enabled: Boolean(values.portal_enabled),
                   ...portalDefaults,
@@ -14387,6 +14655,38 @@ export function AppShell() {
           >
             <Input />
           </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} md={8}>
+              <Form.Item name="representative_name" label="Representante legal">
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="email" label="E-mail comercial">
+                <Input type="email" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="phone" label="WhatsApp">
+                <Input />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Typography.Text type="secondary">Flags fiscais padrao (sugeridas nas novas vendas)</Typography.Text>
+          <Space wrap style={{ display: "flex", margin: "6px 0 12px" }}>
+            <Form.Item name="fiscal_nf" valuePropName="checked" noStyle>
+              <Checkbox>NF</Checkbox>
+            </Form.Item>
+            <Form.Item name="fiscal_iss" valuePropName="checked" noStyle>
+              <Checkbox>ISS retido</Checkbox>
+            </Form.Item>
+            <Form.Item name="fiscal_cbs" valuePropName="checked" noStyle>
+              <Checkbox>CBS</Checkbox>
+            </Form.Item>
+            <Form.Item name="fiscal_nd" valuePropName="checked" noStyle>
+              <Checkbox>ND (nota de debito)</Checkbox>
+            </Form.Item>
+          </Space>
           <Form.Item name="description" label="Descricao">
             <Input.TextArea rows={3} />
           </Form.Item>
@@ -14560,6 +14860,10 @@ export function AppShell() {
               description: String(values.description ?? ""),
               is_active: Boolean(values.is_active),
               display_order: Number(values.display_order ?? 100),
+              category: String(values.category ?? "").trim(),
+              base_price: normalizeCurrencyValue(String(values.base_price ?? "0")),
+              sla_days: values.sla_days === undefined || values.sla_days === null ? null : Number(values.sla_days),
+              deliverables: String(values.deliverables ?? ""),
             };
             if (manageServiceModal?.mode === "edit" && manageServiceModal.serviceId) {
               const response = await apiRequest(`/services/${manageServiceModal.serviceId}`, {
@@ -14589,6 +14893,26 @@ export function AppShell() {
             <Input />
           </Form.Item>
           <Form.Item name="description" label="Descricao">
+            <Input.TextArea rows={2} />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} md={8}>
+              <Form.Item name="category" label="Categoria">
+                <Input placeholder="Ex.: Marketing, Tecnologia" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="base_price" label="Valor base (R$)">
+                <Input placeholder="0,00" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="sla_days" label="SLA (dias)">
+                <InputNumber min={0} style={{ width: "100%" }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="deliverables" label="Entregaveis padrao">
             <Input.TextArea rows={2} />
           </Form.Item>
           <Form.Item name="display_order" label="Ordem">
@@ -14707,14 +15031,30 @@ export function AppShell() {
         okText="Salvar"
         cancelText="Cancelar"
         width={900}
-        destroyOnHidden
+        // Form sempre montado: os botoes "Editar" preenchem o form antes de abrir o modal.
+        forceRender
       >
         <Form
           layout="vertical"
           form={editContractForm}
           onFinish={async (values) => {
             if (!editContractId) return;
+            const isSigned = Boolean(editContractForm.getFieldValue("is_signed"));
             const body = buildContractPatchBody(values as Record<string, unknown>);
+            if (isSigned) {
+              const { service_lines: _locked, ...rest } = body;
+              void _locked;
+              const response = await apiRequest(`/contracts/${editContractId}`, { method: "PATCH", token, body: rest });
+              if (!response.ok) {
+                apiMessage.error(extractApiErrorMessage(response.error, "Falha ao atualizar venda."));
+                return;
+              }
+              apiMessage.success("Venda atualizada.");
+              setEditContractId(null);
+              editContractForm.resetFields();
+              await fetchCrudData();
+              return;
+            }
             if (!body.service_lines.length) {
               apiMessage.error("Informe ao menos um servico.");
               return;
@@ -14754,7 +15094,33 @@ export function AppShell() {
                 <Select options={[{ value: true, label: "Sim" }, { value: false, label: "Nao" }]} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={12}>
+            <Col xs={24} md={8}>
+              <Form.Item name="has_cbs" label="CBS?">
+                <Select options={[{ value: true, label: "Sim" }, { value: false, label: "Nao" }]} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item name="emits_debit_note" label="Nota de debito (ND)?">
+                <Select options={[{ value: true, label: "Sim" }, { value: false, label: "Nao" }]} />
+              </Form.Item>
+            </Col>
+            <Form.Item name="is_signed" hidden>
+              <Input />
+            </Form.Item>
+            <Form.Item noStyle shouldUpdate={(prev, curr) => prev.is_signed !== curr.is_signed}>
+              {({ getFieldValue }) =>
+                getFieldValue("is_signed") ? (
+                  <Col span={24}>
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title="Contrato assinado: os servicos nao mudam mais. Para acrescentar servicos, crie uma nova venda (novo projeto)."
+                    />
+                  </Col>
+                ) : null
+              }
+            </Form.Item>
+            <Col xs={24} md={8}>
               <Form.Item name="payment_method" label="Forma de pagamento" rules={[{ required: true }]}>
                 <Select
                   options={[
@@ -14788,7 +15154,24 @@ export function AppShell() {
             {(fields, { add, remove }) => (
               <Space orientation="vertical" style={{ width: "100%" }}>
                 {fields.map((field, index) => (
-                  <Card key={field.key} type="inner" title={`Servico ${index + 1}`}>
+                  <Card
+                    key={field.key}
+                    type="inner"
+                    title={
+                      <Form.Item noStyle shouldUpdate>
+                        {({ getFieldValue }) => {
+                          const sid = getFieldValue(["service_lines", field.name, "sid_code"]);
+                          return `Servico ${index + 1}${sid ? ` - ${String(sid)}` : ""}`;
+                        }}
+                      </Form.Item>
+                    }
+                  >
+                    <Form.Item name={[field.name, "id"]} hidden>
+                      <Input />
+                    </Form.Item>
+                    <Form.Item name={[field.name, "sid_code"]} hidden>
+                      <Input />
+                    </Form.Item>
                     <Row gutter={[12, 12]}>
                       <Col xs={24} md={12}>
                         <Form.Item name={[field.name, "service"]} label="Servico" rules={[{ required: true }]}>
@@ -14803,6 +15186,26 @@ export function AppShell() {
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
+                        <Form.Item name={[field.name, "custom_title"]} label="Titulo no contrato (opcional)">
+                          <Input />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={8}>
+                        <Form.Item name={[field.name, "first_due_date"]} label="1o vencimento (AAAA-MM-DD)">
+                          <Input placeholder="2026-12-10" />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={8}>
+                        <Form.Item name={[field.name, "sla_days"]} label="SLA (dias)">
+                          <Input type="number" min={0} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={8}>
+                        <Form.Item name={[field.name, "deliverables"]} label="Entregaveis">
+                          <Input />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={12}>
                         <Form.Item name={[field.name, "service_type"]} label="Tipo" rules={[{ required: true }]}>
                           <Select
                             options={[
@@ -14813,7 +15216,11 @@ export function AppShell() {
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
-                        <Form.Item name={[field.name, "amount"]} label="Valor" rules={[{ required: true }]}>
+                        <Form.Item
+                          name={[field.name, "amount"]}
+                          label="Valor (por parcela, se recorrente)"
+                          rules={[{ required: true }]}
+                        >
                           <Input />
                         </Form.Item>
                       </Col>
@@ -15086,13 +15493,22 @@ export function AppShell() {
                             </Form.Item>
                           </Col>
                           <Col xs={24} md={12}>
-                            <Form.Item name={[field.name, "amount"]} label="Valor por servico" rules={[{ required: true }]}>
+                            <Form.Item
+                              name={[field.name, "amount"]}
+                              label="Valor (por parcela, se recorrente)"
+                              rules={[{ required: true }]}
+                            >
                               <Input />
                             </Form.Item>
                           </Col>
                           <Col xs={24} md={12}>
                             <Form.Item name={[field.name, "notes"]} label="Observacoes">
                               <Input />
+                            </Form.Item>
+                          </Col>
+                          <Col xs={24} md={12}>
+                            <Form.Item name={[field.name, "first_due_date"]} label="1o vencimento (AAAA-MM-DD)">
+                              <Input placeholder="2026-12-10" />
                             </Form.Item>
                           </Col>
                         </Row>

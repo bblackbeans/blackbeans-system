@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import time
+from decimal import Decimal
 from uuid import UUID
 
 from django.conf import settings
@@ -18,12 +19,17 @@ from blackbeans_api.api.permissions import IsAuthenticatedReadElseStaffOrAdminAr
 from blackbeans_api.api.responses import error_response
 from blackbeans_api.api.responses import success_response
 from blackbeans_api.api.utils import get_correlation_id
+from blackbeans_api.crm.models import Receivable
+from blackbeans_api.crm.services import line_installments
+from blackbeans_api.crm.services import line_total
 from blackbeans_api.governance.models import ClientContract
 from blackbeans_api.governance.models import ContractServiceLine
 from blackbeans_api.governance.models import Portfolio
 from blackbeans_api.governance.models import Project
 from blackbeans_api.governance.models import ServiceCatalog
 from blackbeans_api.governance.models import Workspace
+
+CANCELLED_WITH_CONTRACT_NOTE = "Cancelada junto com a venda."
 
 
 def _resolve_producao_workspace() -> Workspace | None:
@@ -44,10 +50,17 @@ def _line_to_representation(line: ContractServiceLine) -> dict:
         "id": str(line.pk),
         "service_id": str(line.service_id),
         "service_name": line.service.name,
+        "sid_code": line.sid_code,
+        "custom_title": line.custom_title,
+        "deliverables": line.deliverables,
+        "sla_days": line.sla_days,
+        "first_due_date": line.first_due_date.isoformat() if line.first_due_date else None,
         "service_type": line.service_type,
         "recurrence": line.recurrence,
         "recurrence_other": line.recurrence_other,
         "amount": str(line.amount),
+        "installments": line_installments(line),
+        "total_amount": str(line_total(line)),
         "starts_on": line.starts_on.isoformat() if line.starts_on else None,
         "ends_on": line.ends_on.isoformat() if line.ends_on else None,
         "notes": line.notes,
@@ -55,6 +68,8 @@ def _line_to_representation(line: ContractServiceLine) -> dict:
 
 
 def _contract_to_representation(contract: ClientContract) -> dict:
+    lines = list(contract.service_lines.select_related("service").order_by("created_at"))
+    total = sum((line_total(line) for line in lines), Decimal("0"))
     return {
         "id": str(contract.pk),
         "client_id": str(contract.client_id),
@@ -66,10 +81,23 @@ def _contract_to_representation(contract: ClientContract) -> dict:
         "payment_other": contract.payment_other,
         "status": contract.status,
         "notes": contract.notes,
+        "project_code": contract.project_code,
+        "pipeline_stage": contract.pipeline_stage,
+        "has_cbs": contract.has_cbs,
+        "emits_debit_note": contract.emits_debit_note,
+        "contract_body": contract.contract_body,
+        "electronic_acceptance": contract.electronic_acceptance,
+        "auth_method": contract.auth_method,
+        "custom_clauses": contract.custom_clauses,
+        "signature_emails": contract.signature_emails,
+        "signed_at": contract.signed_at.isoformat().replace("+00:00", "Z") if contract.signed_at else None,
+        "seal_hash": contract.seal_hash,
+        "total_amount": str(total.quantize(Decimal("0.01"))),
+        "client_cnpj": contract.client.cnpj,
         "created_by": contract.created_by_id,
         "created_at": contract.created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": contract.updated_at.isoformat().replace("+00:00", "Z"),
-        "service_lines": [_line_to_representation(line) for line in contract.service_lines.select_related("service").all()],
+        "service_lines": [_line_to_representation(line) for line in lines],
     }
 
 
@@ -222,6 +250,14 @@ class ContractDetailView(APIView):
                 details={},
                 http_status=status.HTTP_404_NOT_FOUND,
             )
+        if contract.signed_at:
+            return error_response(
+                correlation_id=correlation_id,
+                code="contract_signed",
+                message="Contrato assinado nao pode ser excluido (mantem a trilha de assinatura). Cancele se preciso.",
+                details={},
+                http_status=status.HTTP_409_CONFLICT,
+            )
         if contract.status == ClientContract.Status.ACTIVE:
             return error_response(
                 correlation_id=correlation_id,
@@ -336,8 +372,15 @@ class ContractCancelView(APIView):
                 details={},
                 http_status=status.HTTP_404_NOT_FOUND,
             )
-        contract.status = ClientContract.Status.CANCELLED
-        contract.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            contract.status = ClientContract.Status.CANCELLED
+            contract.save(update_fields=["status", "updated_at"])
+            # cobrancas em aberto deixam de valer; reativar a venda devolve para pendente
+            contract.receivables.filter(status=Receivable.Status.PENDING).update(
+                status=Receivable.Status.CANCELLED,
+                notes=CANCELLED_WITH_CONTRACT_NOTE,
+                updated_at=timezone.now(),
+            )
         return success_response(correlation_id=correlation_id, data={"contract": _contract_to_representation(contract)})
 
 
@@ -365,7 +408,12 @@ class ContractReactivateView(APIView):
                 http_status=status.HTTP_409_CONFLICT,
             )
         has_projects = Project.objects.filter(contract_line__contract=contract).exists()
-        contract.status = ClientContract.Status.ACTIVE if has_projects else ClientContract.Status.SUBMITTED
-        contract.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            contract.status = ClientContract.Status.ACTIVE if has_projects else ClientContract.Status.SUBMITTED
+            contract.save(update_fields=["status", "updated_at"])
+            contract.receivables.filter(
+                status=Receivable.Status.CANCELLED,
+                notes=CANCELLED_WITH_CONTRACT_NOTE,
+            ).update(status=Receivable.Status.PENDING, notes="", updated_at=timezone.now())
         return success_response(correlation_id=correlation_id, data={"contract": _contract_to_representation(contract)})
 

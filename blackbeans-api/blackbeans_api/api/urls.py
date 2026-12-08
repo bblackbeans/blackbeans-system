@@ -75,6 +75,19 @@ from blackbeans_api.api.feedback_views import ProblemReportDetailView
 from blackbeans_api.api.feedback_views import ProblemReportFeedbackCreateView
 from blackbeans_api.api.feedback_views import ProblemReportsListView
 from blackbeans_api.api.feedback_views import ProblemReportsSummaryView
+from blackbeans_api.api.crm_views import BillingSettingsView
+from blackbeans_api.api.crm_views import ContractDocumentView
+from blackbeans_api.api.crm_views import ContractReceivablesGenerateView
+from blackbeans_api.api.crm_views import ContractSignatureView
+from blackbeans_api.api.crm_views import ContractTemplateDetailView
+from blackbeans_api.api.crm_views import ContractTemplateListCreateView
+from blackbeans_api.api.crm_views import CrmDashboardView
+from blackbeans_api.api.crm_views import ExpenseDetailView
+from blackbeans_api.api.crm_views import ExpenseListCreateView
+from blackbeans_api.api.crm_views import ReceivableDetailView
+from blackbeans_api.api.crm_views import ReceivableListCreateView
+from blackbeans_api.api.crm_views import RevenueGoalDetailView
+from blackbeans_api.api.crm_views import RevenueGoalListCreateView
 from blackbeans_api.api.bpo_views import ContractCancelView
 from blackbeans_api.api.bpo_views import ContractConfirmView
 from blackbeans_api.api.bpo_views import ContractReactivateView
@@ -161,6 +174,23 @@ from blackbeans_api.api.users_views import MeWorkspaceAccessView
 urlpatterns = [
     path("services", ServiceCatalogListCreateView.as_view(), name="services-list-create"),
     path("services/<uuid:service_id>", ServiceCatalogDetailView.as_view(), name="services-detail"),
+    path("crm/settings", BillingSettingsView.as_view(), name="crm-settings"),
+    path("crm/dashboard", CrmDashboardView.as_view(), name="crm-dashboard"),
+    path("crm/templates", ContractTemplateListCreateView.as_view(), name="crm-templates"),
+    path("crm/templates/<uuid:pk>", ContractTemplateDetailView.as_view(), name="crm-template-detail"),
+    path("crm/contracts/<uuid:contract_id>/document", ContractDocumentView.as_view(), name="crm-contract-document"),
+    path("crm/contracts/<uuid:contract_id>/signatures", ContractSignatureView.as_view(), name="crm-contract-signatures"),
+    path(
+        "crm/contracts/<uuid:contract_id>/receivables/generate",
+        ContractReceivablesGenerateView.as_view(),
+        name="crm-contract-receivables-generate",
+    ),
+    path("crm/receivables", ReceivableListCreateView.as_view(), name="crm-receivables"),
+    path("crm/receivables/<uuid:pk>", ReceivableDetailView.as_view(), name="crm-receivable-detail"),
+    path("crm/expenses", ExpenseListCreateView.as_view(), name="crm-expenses"),
+    path("crm/expenses/<uuid:pk>", ExpenseDetailView.as_view(), name="crm-expense-detail"),
+    path("crm/goals", RevenueGoalListCreateView.as_view(), name="crm-goals"),
+    path("crm/goals/<uuid:pk>", RevenueGoalDetailView.as_view(), name="crm-goal-detail"),
     path("contracts", ContractListCreateView.as_view(), name="contracts-list-create"),
     path("contracts/<uuid:contract_id>", ContractDetailView.as_view(), name="contracts-detail"),
     path("contracts/<uuid:contract_id>/confirm", ContractConfirmView.as_view(), name="contracts-confirm"),
