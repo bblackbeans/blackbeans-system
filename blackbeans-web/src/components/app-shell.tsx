@@ -10561,11 +10561,11 @@ export function AppShell() {
                           render: (row: ContractItem) =>
                             row.status === "cancelled" ? (
                               <Tag color="error">Cancelada</Tag>
-                            ) : row.signed_at || row.status === "active" ? (
+                            ) : row.signed_at ? (
                               <Tag color="green">Assinado</Tag>
                             ) : (
                               <Tag>
-                                {{ prospecting: "Prospeccao", proposal: "Proposta", review: "Revisao" }[
+                                {{ prospecting: "Prospeccao", proposal: "Proposta", review: "Revisao pre-assinatura" }[
                                   row.pipeline_stage ?? ""
                                 ] ?? row.pipeline_stage ?? "-"}
                               </Tag>

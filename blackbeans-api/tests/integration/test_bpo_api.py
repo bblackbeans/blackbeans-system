@@ -245,3 +245,64 @@ def test_linking_workspace_owned_by_other_client_requires_confirmation(admin_cli
 
     unlinked = admin_client.patch(f"/api/v1/workspaces/{workspace.pk}", {"client_id": None}, format="json")
     assert unlinked.status_code == 200
+
+
+def test_confirm_generates_one_receivable_per_installment_and_moves_stage(admin_client):
+    from blackbeans_api.crm.models import Receivable
+
+    client = ClientFactory.create(name="Cliente Recorrente", cnpj="30333444000155")
+    service = admin_client.post(
+        "/api/v1/services",
+        {"name": "Social Recorrente", "is_active": True, "display_order": 60},
+        format="json",
+    ).data["data"]["service"]["id"]
+    contract_id = admin_client.post(
+        "/api/v1/contracts",
+        {
+            "client": str(client.pk),
+            "payment_method": "boleto",
+            "status": "submitted",
+            "service_lines": [
+                {
+                    "service": service,
+                    "service_type": "recurring",
+                    "recurrence": "monthly",
+                    "amount": "1500.00",
+                    "starts_on": "2026-12-15",
+                    "ends_on": "2027-06-15",
+                    "first_due_date": "2026-12-15",
+                },
+                {"service": service, "service_type": "one_off", "amount": "800.00", "first_due_date": "2027-01-10"},
+            ],
+        },
+        format="json",
+    ).data["data"]["contract"]["id"]
+
+    confirm = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
+    assert confirm.status_code == 200
+    contract = confirm.data["data"]["contract"]
+    assert contract["status"] == "active"
+    assert contract["pipeline_stage"] == "review"
+    assert contract.get("signed_at") is None
+    assert confirm.data["data"]["receivables_created"] == 8
+
+    recurring = Receivable.objects.filter(contract_id=contract_id, amount="1500.00").order_by("due_date")
+    assert [r.due_date.isoformat() for r in recurring] == [
+        "2026-12-15",
+        "2027-01-15",
+        "2027-02-15",
+        "2027-03-15",
+        "2027-04-15",
+        "2027-05-15",
+        "2027-06-15",
+    ]
+    one_off = Receivable.objects.filter(contract_id=contract_id, amount="800.00")
+    assert [r.due_date.isoformat() for r in one_off] == ["2027-01-10"]
+
+    listing = admin_client.get("/api/v1/crm/receivables")
+    assert listing.status_code == 200
+
+    again = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
+    assert again.status_code == 200
+    assert again.data["data"]["receivables_created"] == 0
+    assert Receivable.objects.filter(contract_id=contract_id).count() == 8

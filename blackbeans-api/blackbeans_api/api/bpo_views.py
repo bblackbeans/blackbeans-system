@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 from datetime import time
 from decimal import Decimal
-import unicodedata
 from uuid import UUID
 
 from django.conf import settings
@@ -21,6 +21,7 @@ from blackbeans_api.api.responses import error_response
 from blackbeans_api.api.responses import success_response
 from blackbeans_api.api.utils import get_correlation_id
 from blackbeans_api.crm.models import Receivable
+from blackbeans_api.crm.services import generate_receivables
 from blackbeans_api.crm.services import line_installments
 from blackbeans_api.crm.services import line_total
 from blackbeans_api.governance.models import ClientContract
@@ -333,7 +334,17 @@ class ContractConfirmView(APIView):
                 created_projects.append(project)
 
             contract.status = ClientContract.Status.ACTIVE
-            contract.save(update_fields=["status", "updated_at"])
+            update_fields = ["status", "updated_at"]
+            # Confirmada sem assinatura: sai das etapas iniciais, mas "Assinado" so com signed_at.
+            if not contract.signed_at and contract.pipeline_stage in {
+                ClientContract.PipelineStage.PROSPECTING,
+                ClientContract.PipelineStage.PROPOSAL,
+            }:
+                contract.pipeline_stage = ClientContract.PipelineStage.REVIEW
+                update_fields.append("pipeline_stage")
+            contract.save(update_fields=update_fields)
+            # Uma cobranca por parcela; linhas que ja tem cobranca sao puladas (reconfirmar nao duplica).
+            receivables_created = generate_receivables(contract)
 
         return success_response(
             correlation_id=correlation_id,
@@ -341,6 +352,7 @@ class ContractConfirmView(APIView):
                 "contract": _contract_to_representation(contract),
                 "workspace_id": str(workspace.pk),
                 "portfolio_id": str(portfolio.pk),
+                "receivables_created": len(receivables_created),
                 "projects_created": [
                     {"id": str(project.pk), "name": project.name, "contract_line_id": str(project.contract_line_id)}
                     for project in created_projects
