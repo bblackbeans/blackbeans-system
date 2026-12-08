@@ -43,6 +43,9 @@ def _normalize_name(value: str) -> str:
 def _resolve_producao_workspace() -> Workspace:
     """Workspace de Producao; cria se nao existir (ambiente novo nao pode travar o confirm)."""
     primary = (getattr(settings, "WORKSPACE_PRODUCAO_NAME", None) or "Produção").strip()
+    exact = Workspace.objects.filter(name__iexact=primary).order_by("created_at").first()
+    if exact is not None:
+        return exact
     targets = {_normalize_name(primary), _normalize_name("Produção")}
     for workspace in Workspace.objects.order_by("created_at").only("id", "name"):
         if _normalize_name(workspace.name) in targets:

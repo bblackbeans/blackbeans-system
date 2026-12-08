@@ -349,3 +349,27 @@ def test_service_line_inherits_sla_and_deliverables_from_catalog(admin_client):
     custom = next(line for line in lines if line["amount"] == "900.00")
     assert custom["sla_days"] == 3
     assert custom["deliverables"] == "Pacote especial"
+
+
+def test_confirm_prefers_exact_producao_name_over_accentless_duplicate(admin_client):
+    Workspace.objects.create(name="Producao")
+    exact = Workspace.objects.create(name=getattr(settings, "WORKSPACE_PRODUCAO_NAME", "Produção"))
+    client = ClientFactory.create(name="Cliente Duplicado", cnpj="50555666000177")
+    service = admin_client.post(
+        "/api/v1/services",
+        {"name": "Servico Duplicado", "is_active": True, "display_order": 62},
+        format="json",
+    ).data["data"]["service"]["id"]
+    contract_id = admin_client.post(
+        "/api/v1/contracts",
+        {
+            "client": str(client.pk),
+            "payment_method": "boleto",
+            "status": "submitted",
+            "service_lines": [{"service": service, "service_type": "one_off", "amount": "100.00"}],
+        },
+        format="json",
+    ).data["data"]["contract"]["id"]
+    confirm = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
+    assert confirm.status_code == 200
+    assert confirm.data["data"]["workspace_id"] == str(exact.pk)
