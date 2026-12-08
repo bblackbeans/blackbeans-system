@@ -110,7 +110,7 @@ def test_contract_confirm_creates_portfolio_under_producao(admin_client, produca
     assert reactivate.data["data"]["contract"]["status"] == "active"
 
 
-def test_contract_confirm_fails_without_producao_workspace(admin_client):
+def test_contract_confirm_creates_producao_workspace_when_missing(admin_client):
     client = ClientFactory.create(
         name="Cliente Sem WS",
         cnpj="99888777000166",
@@ -140,9 +140,41 @@ def test_contract_confirm_fails_without_producao_workspace(admin_client):
     assert contract_resp.status_code == 201
     contract_id = contract_resp.data["data"]["contract"]["id"]
 
+    assert not Workspace.objects.exists()
     confirm = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
-    assert confirm.status_code == 409
-    assert confirm.data["error"]["code"] == "workspace_producao_not_found"
+    assert confirm.status_code == 200
+    workspace = Workspace.objects.get(pk=confirm.data["data"]["workspace_id"])
+    assert workspace.name == getattr(settings, "WORKSPACE_PRODUCAO_NAME", "Produção")
+
+    # Reconfirmar reaproveita o mesmo workspace (nao cria outro).
+    again = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
+    assert again.status_code == 200
+    assert again.data["data"]["workspace_id"] == str(workspace.pk)
+    assert Workspace.objects.count() == 1
+
+
+def test_contract_confirm_matches_producao_without_accent(admin_client):
+    existing = Workspace.objects.create(name="PRODUCAO")
+    client = ClientFactory.create(name="Cliente Acento", cnpj="11222333000181")
+    service = admin_client.post(
+        "/api/v1/services",
+        {"name": "Servico Acento", "is_active": True, "display_order": 53},
+        format="json",
+    ).data["data"]["service"]["id"]
+    contract_id = admin_client.post(
+        "/api/v1/contracts",
+        {
+            "client": str(client.pk),
+            "payment_method": "boleto",
+            "status": "submitted",
+            "service_lines": [{"service": service, "service_type": "one_off", "amount": "100.00"}],
+        },
+        format="json",
+    ).data["data"]["contract"]["id"]
+    confirm = admin_client.post(f"/api/v1/contracts/{contract_id}/confirm", {}, format="json")
+    assert confirm.status_code == 200
+    assert confirm.data["data"]["workspace_id"] == str(existing.pk)
+    assert Workspace.objects.count() == 1
 
 
 def test_contract_reactivate_submitted_after_cancel(admin_client):

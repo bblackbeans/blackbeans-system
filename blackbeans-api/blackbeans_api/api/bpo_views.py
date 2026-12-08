@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import time
 from decimal import Decimal
+import unicodedata
 from uuid import UUID
 
 from django.conf import settings
@@ -32,17 +33,20 @@ from blackbeans_api.governance.models import Workspace
 CANCELLED_WITH_CONTRACT_NOTE = "Cancelada junto com a venda."
 
 
-def _resolve_producao_workspace() -> Workspace | None:
+def _normalize_name(value: str) -> str:
+    """Minusculas e sem acento: "Produção", "PRODUCAO" e "producao" viram o mesmo nome."""
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).strip().casefold()
+
+
+def _resolve_producao_workspace() -> Workspace:
+    """Workspace de Producao; cria se nao existir (ambiente novo nao pode travar o confirm)."""
     primary = (getattr(settings, "WORKSPACE_PRODUCAO_NAME", None) or "Produção").strip()
-    candidates = []
-    for name in (primary, "Produção", "Producao"):
-        if name and name not in candidates:
-            candidates.append(name)
-    for name in candidates:
-        workspace = Workspace.objects.filter(name__iexact=name).first()
-        if workspace is not None:
+    targets = {_normalize_name(primary), _normalize_name("Produção")}
+    for workspace in Workspace.objects.order_by("created_at").only("id", "name"):
+        if _normalize_name(workspace.name) in targets:
             return workspace
-    return None
+    return Workspace.objects.create(name=primary)
 
 
 def _line_to_representation(line: ContractServiceLine) -> dict:
@@ -302,20 +306,8 @@ class ContractConfirmView(APIView):
                 http_status=status.HTTP_409_CONFLICT,
             )
 
-        workspace = _resolve_producao_workspace()
-        if workspace is None:
-            return error_response(
-                correlation_id=correlation_id,
-                code="workspace_producao_not_found",
-                message=(
-                    "Workspace de Producao nao encontrado. "
-                    "Crie um workspace com o nome configurado em WORKSPACE_PRODUCAO_NAME."
-                ),
-                details={},
-                http_status=status.HTTP_409_CONFLICT,
-            )
-
         with transaction.atomic():
+            workspace = _resolve_producao_workspace()
             portfolio, _ = Portfolio.objects.get_or_create(
                 workspace=workspace,
                 name=contract.client.name,

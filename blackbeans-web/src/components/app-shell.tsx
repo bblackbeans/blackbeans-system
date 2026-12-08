@@ -2767,6 +2767,12 @@ export function AppShell() {
   const [newSaleWizardOpen, setNewSaleWizardOpen] = useState(false);
   const [newSaleWizardStep, setNewSaleWizardStep] = useState(0);
   const newSaleWizardValuesRef = useRef<Record<string, unknown>>({});
+  // Cliente/venda ja criados nesta tentativa: se o confirm falhar, tentar de novo nao duplica nada.
+  const newSaleWizardAttemptRef = useRef<{ clientId: string | null; contractId: string | null }>({
+    clientId: null,
+    contractId: null,
+  });
+  const [newSaleWizardError, setNewSaleWizardError] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -4980,6 +4986,8 @@ export function AppShell() {
     };
     newSaleWizardForm.setFieldsValue(initialWizardValues);
     newSaleWizardValuesRef.current = initialWizardValues;
+    newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
+    setNewSaleWizardError(null);
     setNewSaleWizardOpen(true);
   }, [newSaleWizardForm]);
 
@@ -10502,6 +10510,8 @@ export function AppShell() {
                               };
                               newSaleWizardForm.setFieldsValue(initialWizardValues);
                               newSaleWizardValuesRef.current = initialWizardValues;
+                              newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
+                              setNewSaleWizardError(null);
                               setNewSaleWizardOpen(true);
                             }}
                           >
@@ -15302,6 +15312,17 @@ export function AppShell() {
           ]}
           style={{ marginBottom: 16 }}
         />
+        {newSaleWizardError ? (
+          <Alert
+            type="error"
+            showIcon
+            closable
+            onClose={() => setNewSaleWizardError(null)}
+            title="Nao foi possivel concluir a venda"
+            description={newSaleWizardError}
+            style={{ marginBottom: 16 }}
+          />
+        ) : null}
         <Form
           layout="vertical"
           form={newSaleWizardForm}
@@ -15327,8 +15348,12 @@ export function AppShell() {
               return;
             }
 
+            setNewSaleWizardError(null);
+            const attempt = newSaleWizardAttemptRef.current;
             let clientId = validation.clientId;
-            if (!validation.useExistingClient) {
+            if (!validation.useExistingClient && attempt.clientId) {
+              clientId = attempt.clientId;
+            } else if (!validation.useExistingClient) {
               const createClientResp = await apiRequest<{ client: { id: string } }>("/clients", {
                 method: "POST",
                 token,
@@ -15341,46 +15366,58 @@ export function AppShell() {
                 },
               });
               if (!createClientResp.ok || !createClientResp.data?.client?.id) {
-                apiMessage.error(extractApiErrorMessage(createClientResp.error, "Falha ao criar cliente."));
+                setNewSaleWizardError(extractApiErrorMessage(createClientResp.error, "Falha ao criar cliente."));
                 return;
               }
               clientId = String(createClientResp.data.client.id).trim();
+              attempt.clientId = clientId;
             }
             if (!clientId) {
-              apiMessage.error("Cliente obrigatorio para continuar.");
+              setNewSaleWizardError("Cliente obrigatorio para continuar.");
               return;
             }
 
-            const paymentMethod = validation.paymentMethod;
-            const lines = validation.lines;
-            const contractResp = await apiRequest<{ contract: { id: string } }>("/contracts", {
-              method: "POST",
-              token,
-              body: {
-                client: clientId,
-                emits_invoice: Boolean(values.emits_invoice),
-                has_iss_retention: Boolean(values.has_iss_retention),
-                has_inss_retention: Boolean(values.has_inss_retention),
-                payment_method: paymentMethod,
-                payment_other: paymentMethod === "other" ? String(values.payment_other ?? "").trim() : "",
-                status: "submitted",
-                notes: String(values.notes ?? "").trim(),
-                service_lines: lines,
-              },
-            });
-            if (!contractResp.ok || !contractResp.data?.contract?.id) {
-              apiMessage.error(extractApiErrorMessage(contractResp.error, "Falha ao criar contrato."));
-              return;
+            let contractId = attempt.contractId;
+            if (!contractId) {
+              const paymentMethod = validation.paymentMethod;
+              const lines = validation.lines;
+              const contractResp = await apiRequest<{ contract: { id: string } }>("/contracts", {
+                method: "POST",
+                token,
+                body: {
+                  client: clientId,
+                  emits_invoice: Boolean(values.emits_invoice),
+                  has_iss_retention: Boolean(values.has_iss_retention),
+                  has_inss_retention: Boolean(values.has_inss_retention),
+                  payment_method: paymentMethod,
+                  payment_other: paymentMethod === "other" ? String(values.payment_other ?? "").trim() : "",
+                  status: "submitted",
+                  notes: String(values.notes ?? "").trim(),
+                  service_lines: lines,
+                },
+              });
+              if (!contractResp.ok || !contractResp.data?.contract?.id) {
+                setNewSaleWizardError(extractApiErrorMessage(contractResp.error, "Falha ao criar contrato."));
+                return;
+              }
+              contractId = String(contractResp.data.contract.id);
+              attempt.contractId = contractId;
             }
-            const confirmResp = await apiRequest(`/contracts/${contractResp.data.contract.id}/confirm`, {
+            const confirmResp = await apiRequest(`/contracts/${contractId}/confirm`, {
               method: "POST",
               token,
               body: {},
             });
             if (!confirmResp.ok) {
-              apiMessage.error(extractApiErrorMessage(confirmResp.error, "Contrato criado, mas falhou ao confirmar."));
+              setNewSaleWizardError(
+                `${extractApiErrorMessage(confirmResp.error, "Falha ao confirmar a venda.")} ` +
+                  "A venda ja foi salva como Enviada: corrija o problema e clique de novo em " +
+                  "\"Confirmar e criar venda\" (nao duplica), ou confirme depois pela aba Vendas.",
+              );
+              await fetchCrudData();
               return;
             }
+            newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
             apiMessage.success("Venda confirmada. Estrutura operacional criada automaticamente.");
             await fetchCrudData();
             setNewSaleWizardOpen(false);
