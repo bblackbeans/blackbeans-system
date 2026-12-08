@@ -2767,6 +2767,12 @@ export function AppShell() {
   const [newSaleWizardOpen, setNewSaleWizardOpen] = useState(false);
   const [newSaleWizardStep, setNewSaleWizardStep] = useState(0);
   const newSaleWizardValuesRef = useRef<Record<string, unknown>>({});
+  // Cliente/venda ja criados nesta tentativa: se o confirm falhar, tentar de novo nao duplica nada.
+  const newSaleWizardAttemptRef = useRef<{ clientId: string | null; contractId: string | null }>({
+    clientId: null,
+    contractId: null,
+  });
+  const [newSaleWizardError, setNewSaleWizardError] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -2786,6 +2792,16 @@ export function AppShell() {
   const [clientListSearch, setClientListSearch] = useState("");
   const [newSaleWizardForm] = Form.useForm();
   const [editContractForm] = Form.useForm();
+  // Ao escolher o servico, o valor da linha vem do catalogo (base_price) se ainda estiver vazio/zero.
+  const fillLineAmountFromCatalog = (form: typeof editContractForm, lineIndex: number, serviceId: unknown) => {
+    const service = serviceCatalog.find((item) => String(item.id) === String(serviceId ?? ""));
+    const basePrice = Number(service?.base_price ?? 0);
+    if (!service || !(basePrice > 0)) return;
+    const path = ["service_lines", lineIndex, "amount"];
+    const current = Number(normalizeCurrencyValue(form.getFieldValue(path) ?? "0"));
+    if (Number.isFinite(current) && current > 0) return;
+    form.setFieldValue(path, basePrice.toFixed(2));
+  };
   const [viewContractData, setViewContractData] = useState<ContractItem | null>(null);
   const [editContractId, setEditContractId] = useState<string | null>(null);
   const [createProjectForm] = Form.useForm();
@@ -4980,6 +4996,8 @@ export function AppShell() {
     };
     newSaleWizardForm.setFieldsValue(initialWizardValues);
     newSaleWizardValuesRef.current = initialWizardValues;
+    newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
+    setNewSaleWizardError(null);
     setNewSaleWizardOpen(true);
   }, [newSaleWizardForm]);
 
@@ -10502,6 +10520,8 @@ export function AppShell() {
                               };
                               newSaleWizardForm.setFieldsValue(initialWizardValues);
                               newSaleWizardValuesRef.current = initialWizardValues;
+                              newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
+                              setNewSaleWizardError(null);
                               setNewSaleWizardOpen(true);
                             }}
                           >
@@ -10551,11 +10571,11 @@ export function AppShell() {
                           render: (row: ContractItem) =>
                             row.status === "cancelled" ? (
                               <Tag color="error">Cancelada</Tag>
-                            ) : row.signed_at || row.status === "active" ? (
+                            ) : row.signed_at ? (
                               <Tag color="green">Assinado</Tag>
                             ) : (
                               <Tag>
-                                {{ prospecting: "Prospeccao", proposal: "Proposta", review: "Revisao" }[
+                                {{ prospecting: "Prospeccao", proposal: "Proposta", review: "Revisao pre-assinatura" }[
                                   row.pipeline_stage ?? ""
                                 ] ?? row.pipeline_stage ?? "-"}
                               </Tag>
@@ -14590,28 +14610,54 @@ export function AppShell() {
               const previouslyLinked = workspaces.filter(
                 (ws) => String(ws.client_id ?? "") === savedClientId,
               );
-              for (const ws of previouslyLinked) {
-                if (String(ws.id) === nextWorkspaceId) continue;
-                const unlink = await apiRequest(`/workspaces/${ws.id}`, {
-                  method: "PATCH",
-                  token,
-                  body: { client_id: null },
+              const already = previouslyLinked.some((ws) => String(ws.id) === nextWorkspaceId);
+              const target = workspaces.find((ws) => String(ws.id) === nextWorkspaceId);
+              const ownerId = target?.client_id ? String(target.client_id) : "";
+              let replaceClient = false;
+              let changeArea = true;
+              if (nextWorkspaceId && !already && ownerId && ownerId !== savedClientId) {
+                // A area ja e de outro cliente: so troca com ok explicito (antes trocava em silencio).
+                // Pergunta antes de mexer em qualquer vinculo, para "Nao trocar" nao deixar nada pela metade.
+                replaceClient = await new Promise<boolean>((resolve) => {
+                  modal.confirm({
+                    title: "Esta area ja pertence a outro cliente",
+                    content: `A area "${String(target?.name ?? "")}" esta vinculada a "${String(
+                      target?.client_name ?? "outro cliente",
+                    )}". Se continuar, ela passa para este cliente e o cliente anterior fica sem essa area.`,
+                    okText: "Trocar o cliente da area",
+                    okButtonProps: { danger: true },
+                    cancelText: "Nao trocar",
+                    onOk: () => resolve(true),
+                    onCancel: () => resolve(false),
+                  });
                 });
-                if (!unlink.ok) {
-                  apiMessage.error(unlink.error?.message ?? "Falha ao desvincular area.");
-                  return;
+                if (!replaceClient) {
+                  changeArea = false;
+                  apiMessage.warning("Cliente salvo sem alterar a area de trabalho.");
                 }
               }
-              if (nextWorkspaceId) {
-                const already = previouslyLinked.some((ws) => String(ws.id) === nextWorkspaceId);
-                if (!already) {
+              if (changeArea) {
+                for (const ws of previouslyLinked) {
+                  if (String(ws.id) === nextWorkspaceId) continue;
+                  const unlink = await apiRequest(`/workspaces/${ws.id}`, {
+                    method: "PATCH",
+                    token,
+                    body: { client_id: null },
+                  });
+                  if (!unlink.ok) {
+                    apiMessage.error(unlink.error?.message ?? "Falha ao desvincular area.");
+                    return;
+                  }
+                }
+                if (nextWorkspaceId && !already) {
                   const link = await apiRequest(`/workspaces/${nextWorkspaceId}`, {
                     method: "PATCH",
                     token,
-                    body: { client_id: savedClientId },
+                    body: { client_id: savedClientId, ...(replaceClient ? { replace_client: true } : {}) },
                   });
                   if (!link.ok) {
                     apiMessage.error(link.error?.message ?? "Falha ao vincular area.");
+                    await fetchCrudData();
                     return;
                   }
                 }
@@ -14725,7 +14771,9 @@ export function AppShell() {
               placeholder="Selecione a area"
               options={workspaces.map((ws) => ({
                 value: String(ws.id),
-                label: String(ws.name ?? ws.id),
+                label: ws.client_name
+                  ? `${String(ws.name ?? ws.id)} (cliente: ${String(ws.client_name)})`
+                  : String(ws.name ?? ws.id),
               }))}
               onChange={(workspaceId) => {
                 const portfolioId = manageClientForm.getFieldValue("portal_portfolio_id");
@@ -15178,6 +15226,7 @@ export function AppShell() {
                           <Select
                             showSearch
                             optionFilterProp="label"
+                            onChange={(value) => fillLineAmountFromCatalog(editContractForm, field.name, value)}
                             options={serviceCatalog.map((item) => ({
                               value: item.id,
                               label: item.name,
@@ -15302,6 +15351,17 @@ export function AppShell() {
           ]}
           style={{ marginBottom: 16 }}
         />
+        {newSaleWizardError ? (
+          <Alert
+            type="error"
+            showIcon
+            closable
+            onClose={() => setNewSaleWizardError(null)}
+            title="Nao foi possivel concluir a venda"
+            description={newSaleWizardError}
+            style={{ marginBottom: 16 }}
+          />
+        ) : null}
         <Form
           layout="vertical"
           form={newSaleWizardForm}
@@ -15327,8 +15387,12 @@ export function AppShell() {
               return;
             }
 
+            setNewSaleWizardError(null);
+            const attempt = newSaleWizardAttemptRef.current;
             let clientId = validation.clientId;
-            if (!validation.useExistingClient) {
+            if (!validation.useExistingClient && attempt.clientId) {
+              clientId = attempt.clientId;
+            } else if (!validation.useExistingClient) {
               const createClientResp = await apiRequest<{ client: { id: string } }>("/clients", {
                 method: "POST",
                 token,
@@ -15341,46 +15405,58 @@ export function AppShell() {
                 },
               });
               if (!createClientResp.ok || !createClientResp.data?.client?.id) {
-                apiMessage.error(extractApiErrorMessage(createClientResp.error, "Falha ao criar cliente."));
+                setNewSaleWizardError(extractApiErrorMessage(createClientResp.error, "Falha ao criar cliente."));
                 return;
               }
               clientId = String(createClientResp.data.client.id).trim();
+              attempt.clientId = clientId;
             }
             if (!clientId) {
-              apiMessage.error("Cliente obrigatorio para continuar.");
+              setNewSaleWizardError("Cliente obrigatorio para continuar.");
               return;
             }
 
-            const paymentMethod = validation.paymentMethod;
-            const lines = validation.lines;
-            const contractResp = await apiRequest<{ contract: { id: string } }>("/contracts", {
-              method: "POST",
-              token,
-              body: {
-                client: clientId,
-                emits_invoice: Boolean(values.emits_invoice),
-                has_iss_retention: Boolean(values.has_iss_retention),
-                has_inss_retention: Boolean(values.has_inss_retention),
-                payment_method: paymentMethod,
-                payment_other: paymentMethod === "other" ? String(values.payment_other ?? "").trim() : "",
-                status: "submitted",
-                notes: String(values.notes ?? "").trim(),
-                service_lines: lines,
-              },
-            });
-            if (!contractResp.ok || !contractResp.data?.contract?.id) {
-              apiMessage.error(extractApiErrorMessage(contractResp.error, "Falha ao criar contrato."));
-              return;
+            let contractId = attempt.contractId;
+            if (!contractId) {
+              const paymentMethod = validation.paymentMethod;
+              const lines = validation.lines;
+              const contractResp = await apiRequest<{ contract: { id: string } }>("/contracts", {
+                method: "POST",
+                token,
+                body: {
+                  client: clientId,
+                  emits_invoice: Boolean(values.emits_invoice),
+                  has_iss_retention: Boolean(values.has_iss_retention),
+                  has_inss_retention: Boolean(values.has_inss_retention),
+                  payment_method: paymentMethod,
+                  payment_other: paymentMethod === "other" ? String(values.payment_other ?? "").trim() : "",
+                  status: "submitted",
+                  notes: String(values.notes ?? "").trim(),
+                  service_lines: lines,
+                },
+              });
+              if (!contractResp.ok || !contractResp.data?.contract?.id) {
+                setNewSaleWizardError(extractApiErrorMessage(contractResp.error, "Falha ao criar contrato."));
+                return;
+              }
+              contractId = String(contractResp.data.contract.id);
+              attempt.contractId = contractId;
             }
-            const confirmResp = await apiRequest(`/contracts/${contractResp.data.contract.id}/confirm`, {
+            const confirmResp = await apiRequest(`/contracts/${contractId}/confirm`, {
               method: "POST",
               token,
               body: {},
             });
             if (!confirmResp.ok) {
-              apiMessage.error(extractApiErrorMessage(confirmResp.error, "Contrato criado, mas falhou ao confirmar."));
+              setNewSaleWizardError(
+                `${extractApiErrorMessage(confirmResp.error, "Falha ao confirmar a venda.")} ` +
+                  "A venda ja foi salva como Enviada: corrija o problema e clique de novo em " +
+                  "\"Confirmar e criar venda\" (nao duplica), ou confirme depois pela aba Vendas.",
+              );
+              await fetchCrudData();
               return;
             }
+            newSaleWizardAttemptRef.current = { clientId: null, contractId: null };
             apiMessage.success("Venda confirmada. Estrutura operacional criada automaticamente.");
             await fetchCrudData();
             setNewSaleWizardOpen(false);
@@ -15476,6 +15552,7 @@ export function AppShell() {
                               <Select
                                 showSearch
                                 optionFilterProp="label"
+                                onChange={(value) => fillLineAmountFromCatalog(newSaleWizardForm, field.name, value)}
                                 options={serviceCatalog
                                   .filter((item) => item.is_active)
                                   .map((item) => ({ value: item.id, label: item.name }))}
