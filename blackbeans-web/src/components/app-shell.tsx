@@ -2792,6 +2792,16 @@ export function AppShell() {
   const [clientListSearch, setClientListSearch] = useState("");
   const [newSaleWizardForm] = Form.useForm();
   const [editContractForm] = Form.useForm();
+  // Ao escolher o servico, o valor da linha vem do catalogo (base_price) se ainda estiver vazio/zero.
+  const fillLineAmountFromCatalog = (form: typeof editContractForm, lineIndex: number, serviceId: unknown) => {
+    const service = serviceCatalog.find((item) => String(item.id) === String(serviceId ?? ""));
+    const basePrice = Number(service?.base_price ?? 0);
+    if (!service || !(basePrice > 0)) return;
+    const path = ["service_lines", lineIndex, "amount"];
+    const current = Number(normalizeCurrencyValue(form.getFieldValue(path) ?? "0"));
+    if (Number.isFinite(current) && current > 0) return;
+    form.setFieldValue(path, basePrice.toFixed(2));
+  };
   const [viewContractData, setViewContractData] = useState<ContractItem | null>(null);
   const [editContractId, setEditContractId] = useState<string | null>(null);
   const [createProjectForm] = Form.useForm();
@@ -15216,6 +15226,7 @@ export function AppShell() {
                           <Select
                             showSearch
                             optionFilterProp="label"
+                            onChange={(value) => fillLineAmountFromCatalog(editContractForm, field.name, value)}
                             options={serviceCatalog.map((item) => ({
                               value: item.id,
                               label: item.name,
@@ -15541,6 +15552,7 @@ export function AppShell() {
                               <Select
                                 showSearch
                                 optionFilterProp="label"
+                                onChange={(value) => fillLineAmountFromCatalog(newSaleWizardForm, field.name, value)}
                                 options={serviceCatalog
                                   .filter((item) => item.is_active)
                                   .map((item) => ({ value: item.id, label: item.name }))}

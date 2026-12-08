@@ -306,3 +306,46 @@ def test_confirm_generates_one_receivable_per_installment_and_moves_stage(admin_
     assert again.status_code == 200
     assert again.data["data"]["receivables_created"] == 0
     assert Receivable.objects.filter(contract_id=contract_id).count() == 8
+
+
+def test_service_line_inherits_sla_and_deliverables_from_catalog(admin_client):
+    client = ClientFactory.create(name="Cliente Catalogo", cnpj="40444555000166")
+    service = admin_client.post(
+        "/api/v1/services",
+        {
+            "name": "Social Catalogo",
+            "is_active": True,
+            "display_order": 61,
+            "base_price": "1500.00",
+            "sla_days": 10,
+            "deliverables": "4 posts por mes",
+        },
+        format="json",
+    ).data["data"]["service"]["id"]
+    created = admin_client.post(
+        "/api/v1/contracts",
+        {
+            "client": str(client.pk),
+            "payment_method": "boleto",
+            "status": "submitted",
+            "service_lines": [
+                {"service": service, "service_type": "one_off", "amount": "1500.00"},
+                {
+                    "service": service,
+                    "service_type": "one_off",
+                    "amount": "900.00",
+                    "sla_days": 3,
+                    "deliverables": "Pacote especial",
+                },
+            ],
+        },
+        format="json",
+    )
+    assert created.status_code == 201
+    lines = created.data["data"]["contract"]["service_lines"]
+    inherited = next(line for line in lines if line["amount"] == "1500.00")
+    assert inherited["sla_days"] == 10
+    assert inherited["deliverables"] == "4 posts por mes"
+    custom = next(line for line in lines if line["amount"] == "900.00")
+    assert custom["sla_days"] == 3
+    assert custom["deliverables"] == "Pacote especial"
