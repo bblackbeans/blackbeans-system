@@ -213,3 +213,35 @@ def test_contract_reactivate_submitted_after_cancel(admin_client):
     reactivate = admin_client.post(f"/api/v1/contracts/{contract_id}/reactivate", {}, format="json")
     assert reactivate.status_code == 200
     assert reactivate.data["data"]["contract"]["status"] == "submitted"
+
+
+def test_linking_workspace_owned_by_other_client_requires_confirmation(admin_client):
+    alpha = ClientFactory.create(name="Cliente Alpha", cnpj="10111222000133")
+    novo = ClientFactory.create(name="Cliente Teste QA", cnpj="20222333000144")
+    workspace = Workspace.objects.create(name="Workspace Alpha", client=alpha)
+
+    blocked = admin_client.patch(f"/api/v1/workspaces/{workspace.pk}", {"client_id": str(novo.pk)}, format="json")
+    assert blocked.status_code == 409
+    assert blocked.data["error"]["code"] == "workspace_has_other_client"
+    assert blocked.data["error"]["details"]["current_client_name"] == "Cliente Alpha"
+    workspace.refresh_from_db()
+    assert workspace.client_id == alpha.pk
+
+    # Mesmo cliente, desvincular e area livre continuam sem confirmacao.
+    same = admin_client.patch(f"/api/v1/workspaces/{workspace.pk}", {"client_id": str(alpha.pk)}, format="json")
+    assert same.status_code == 200
+    free = Workspace.objects.create(name="Workspace Livre")
+    linked = admin_client.patch(f"/api/v1/workspaces/{free.pk}", {"client_id": str(novo.pk)}, format="json")
+    assert linked.status_code == 200
+
+    moved = admin_client.patch(
+        f"/api/v1/workspaces/{workspace.pk}",
+        {"client_id": str(novo.pk), "replace_client": True},
+        format="json",
+    )
+    assert moved.status_code == 200
+    workspace.refresh_from_db()
+    assert workspace.client_id == novo.pk
+
+    unlinked = admin_client.patch(f"/api/v1/workspaces/{workspace.pk}", {"client_id": None}, format="json")
+    assert unlinked.status_code == 200

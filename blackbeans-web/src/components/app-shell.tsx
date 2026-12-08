@@ -14600,28 +14600,54 @@ export function AppShell() {
               const previouslyLinked = workspaces.filter(
                 (ws) => String(ws.client_id ?? "") === savedClientId,
               );
-              for (const ws of previouslyLinked) {
-                if (String(ws.id) === nextWorkspaceId) continue;
-                const unlink = await apiRequest(`/workspaces/${ws.id}`, {
-                  method: "PATCH",
-                  token,
-                  body: { client_id: null },
+              const already = previouslyLinked.some((ws) => String(ws.id) === nextWorkspaceId);
+              const target = workspaces.find((ws) => String(ws.id) === nextWorkspaceId);
+              const ownerId = target?.client_id ? String(target.client_id) : "";
+              let replaceClient = false;
+              let changeArea = true;
+              if (nextWorkspaceId && !already && ownerId && ownerId !== savedClientId) {
+                // A area ja e de outro cliente: so troca com ok explicito (antes trocava em silencio).
+                // Pergunta antes de mexer em qualquer vinculo, para "Nao trocar" nao deixar nada pela metade.
+                replaceClient = await new Promise<boolean>((resolve) => {
+                  modal.confirm({
+                    title: "Esta area ja pertence a outro cliente",
+                    content: `A area "${String(target?.name ?? "")}" esta vinculada a "${String(
+                      target?.client_name ?? "outro cliente",
+                    )}". Se continuar, ela passa para este cliente e o cliente anterior fica sem essa area.`,
+                    okText: "Trocar o cliente da area",
+                    okButtonProps: { danger: true },
+                    cancelText: "Nao trocar",
+                    onOk: () => resolve(true),
+                    onCancel: () => resolve(false),
+                  });
                 });
-                if (!unlink.ok) {
-                  apiMessage.error(unlink.error?.message ?? "Falha ao desvincular area.");
-                  return;
+                if (!replaceClient) {
+                  changeArea = false;
+                  apiMessage.warning("Cliente salvo sem alterar a area de trabalho.");
                 }
               }
-              if (nextWorkspaceId) {
-                const already = previouslyLinked.some((ws) => String(ws.id) === nextWorkspaceId);
-                if (!already) {
+              if (changeArea) {
+                for (const ws of previouslyLinked) {
+                  if (String(ws.id) === nextWorkspaceId) continue;
+                  const unlink = await apiRequest(`/workspaces/${ws.id}`, {
+                    method: "PATCH",
+                    token,
+                    body: { client_id: null },
+                  });
+                  if (!unlink.ok) {
+                    apiMessage.error(unlink.error?.message ?? "Falha ao desvincular area.");
+                    return;
+                  }
+                }
+                if (nextWorkspaceId && !already) {
                   const link = await apiRequest(`/workspaces/${nextWorkspaceId}`, {
                     method: "PATCH",
                     token,
-                    body: { client_id: savedClientId },
+                    body: { client_id: savedClientId, ...(replaceClient ? { replace_client: true } : {}) },
                   });
                   if (!link.ok) {
                     apiMessage.error(link.error?.message ?? "Falha ao vincular area.");
+                    await fetchCrudData();
                     return;
                   }
                 }
@@ -14735,7 +14761,9 @@ export function AppShell() {
               placeholder="Selecione a area"
               options={workspaces.map((ws) => ({
                 value: String(ws.id),
-                label: String(ws.name ?? ws.id),
+                label: ws.client_name
+                  ? `${String(ws.name ?? ws.id)} (cliente: ${String(ws.client_name)})`
+                  : String(ws.name ?? ws.id),
               }))}
               onChange={(workspaceId) => {
                 const portfolioId = manageClientForm.getFieldValue("portal_portfolio_id");
