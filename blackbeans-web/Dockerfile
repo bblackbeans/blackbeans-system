@@ -1,7 +1,24 @@
 FROM node:20-alpine AS deps
 WORKDIR /app
+# Rede do servidor de build oscila e o npm ci caia por timeout (exit 152).
+# IPv4 primeiro (IPv6 quebrado trava o download), mais tentativas/tempo de espera,
+# cache do npm entre builds e ate 3 tentativas do npm ci inteiro.
+ENV NODE_OPTIONS=--dns-result-order=ipv4first \
+    npm_config_fetch_retries=6 \
+    npm_config_fetch_retry_mintimeout=20000 \
+    npm_config_fetch_retry_maxtimeout=120000 \
+    npm_config_fetch_timeout=600000 \
+    npm_config_audit=false \
+    npm_config_fund=false \
+    npm_config_update_notifier=false
 COPY package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    for attempt in 1 2 3; do \
+      npm ci --prefer-offline && exit 0; \
+      echo "npm ci falhou (tentativa $attempt), tentando de novo em 20s..."; \
+      rm -rf node_modules; sleep 20; \
+    done; \
+    exit 1
 
 FROM node:20-alpine AS builder
 WORKDIR /app
