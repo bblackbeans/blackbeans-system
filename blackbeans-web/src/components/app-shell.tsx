@@ -7290,23 +7290,56 @@ export function AppShell() {
         });
         return;
       }
+      const deletePortfolio = async (includeArchived: boolean) => {
+        const path = includeArchived ? `/portfolios/${id}?include_archived=1` : `/portfolios/${id}`;
+        const response = await apiRequest(path, { method: "DELETE", token });
+        if (!response.ok) {
+          if (!includeArchived && response.error?.code === "portfolio_has_archived_projects") {
+            const details = (response.error.details ?? {}) as {
+              archived_project_names?: string[];
+              tasks_count?: number;
+            };
+            const names = details.archived_project_names ?? [];
+            const tasksCount = details.tasks_count ?? 0;
+            modal.confirm({
+              title: `O portfolio "${node.title}" tem projetos arquivados`,
+              content: (
+                <div>
+                  <p>Estes projetos arquivados serao apagados junto e nao da para desfazer:</p>
+                  <ul>
+                    {names.map((name, index) => (
+                      <li key={`${name}-${index}`}>{name}</li>
+                    ))}
+                  </ul>
+                  {tasksCount > 0 ? (
+                    <p>
+                      Isso inclui {tasksCount} tarefa(s), com comentarios e horas lancadas.
+                    </p>
+                  ) : null}
+                </div>
+              ),
+              okText: "Excluir tudo",
+              okButtonProps: { danger: true },
+              cancelText: "Cancelar",
+              onOk: () => deletePortfolio(true),
+            });
+            return;
+          }
+          apiMessage.error(response.error?.message ?? "Falha ao excluir portfolio.");
+          throw new Error("portfolio_delete_failed");
+        }
+        apiMessage.success("Portfolio excluido.");
+        if (selectedPortfolioId === id) {
+          setSelectedPortfolioId(null);
+          setSelectedProjectId(null);
+          setSelectedBoardId(null);
+        }
+        await fetchCrudData();
+        await fetchBoards();
+      };
       openDeleteConfirmModal({
         title: `Excluir o portfolio "${node.title}"?`,
-        onConfirm: async () => {
-          const response = await apiRequest(`/portfolios/${id}`, { method: "DELETE", token });
-          if (!response.ok) {
-            apiMessage.error(response.error?.message ?? "Falha ao excluir portfolio.");
-            throw new Error("portfolio_delete_failed");
-          }
-          apiMessage.success("Portfolio excluido.");
-          if (selectedPortfolioId === id) {
-            setSelectedPortfolioId(null);
-            setSelectedProjectId(null);
-            setSelectedBoardId(null);
-          }
-          await fetchCrudData();
-          await fetchBoards();
-        },
+        onConfirm: () => deletePortfolio(false),
       });
       return;
     }
