@@ -662,12 +662,32 @@ class PortfolioDetailView(APIView):
                 details={},
                 http_status=status.HTTP_409_CONFLICT,
             )
-        if Project.objects.filter(portfolio=portfolio).exists():
+        projects = Project.objects.filter(portfolio=portfolio)
+        if projects.filter(archived_at__isnull=True).exists():
             return error_response(
                 correlation_id=correlation_id,
                 code="portfolio_has_dependencies",
                 message="Portfolio possui projetos e nao pode ser excluido.",
                 details={},
+                http_status=status.HTTP_409_CONFLICT,
+            )
+        archived = list(projects.order_by("name").values_list("name", flat=True))
+        include_archived = truthy_query_flag(request.query_params.get("include_archived"))
+        if archived and not include_archived:
+            # A tela nao mostra projetos arquivados. Antes de apagar junto, a
+            # pessoa precisa ver quais sao e confirmar de novo.
+            return error_response(
+                correlation_id=correlation_id,
+                code="portfolio_has_archived_projects",
+                message=(
+                    f"Este portfolio tem {len(archived)} projeto(s) arquivado(s). "
+                    "Excluir o portfolio apaga esses projetos, com tarefas e horas lancadas."
+                ),
+                details={
+                    "archived_projects_count": len(archived),
+                    "archived_project_names": [name or "(sem nome)" for name in archived],
+                    "tasks_count": Task.objects.filter(board__project__portfolio=portfolio).count(),
+                },
                 http_status=status.HTTP_409_CONFLICT,
             )
         portfolio.delete()

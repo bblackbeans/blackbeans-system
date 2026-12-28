@@ -100,6 +100,38 @@ def test_story_2_4_portfolio_crud(admin_client):
     assert updated.data["data"]["portfolio"]["name"] == "Port Atualizado"
 
 
+def test_portfolio_delete_blocks_active_projects(admin_client):
+    portfolio = PortfolioFactory.create()
+    ProjectFactory.create(portfolio=portfolio)
+    blocked = admin_client.delete(f"/api/v1/portfolios/{portfolio.pk}?include_archived=1")
+    assert blocked.status_code == status.HTTP_409_CONFLICT
+    assert blocked.data["error"]["code"] == "portfolio_has_dependencies"
+    assert Portfolio.objects.filter(pk=portfolio.pk).exists()
+
+
+def test_portfolio_delete_with_only_archived_projects_needs_second_confirmation(admin_client):
+    portfolio = PortfolioFactory.create()
+    archived = ProjectFactory.create(portfolio=portfolio, name="Antigo", archived_at=timezone.now())
+
+    first = admin_client.delete(f"/api/v1/portfolios/{portfolio.pk}")
+    assert first.status_code == status.HTTP_409_CONFLICT
+    assert first.data["error"]["code"] == "portfolio_has_archived_projects"
+    assert first.data["error"]["details"]["archived_project_names"] == ["Antigo"]
+    assert Portfolio.objects.filter(pk=portfolio.pk).exists()
+
+    second = admin_client.delete(f"/api/v1/portfolios/{portfolio.pk}?include_archived=1")
+    assert second.status_code == status.HTTP_200_OK
+    assert not Portfolio.objects.filter(pk=portfolio.pk).exists()
+    assert not Project.objects.filter(pk=archived.pk).exists()
+
+
+def test_portfolio_delete_empty(admin_client):
+    portfolio = PortfolioFactory.create()
+    response = admin_client.delete(f"/api/v1/portfolios/{portfolio.pk}")
+    assert response.status_code == status.HTTP_200_OK
+    assert not Portfolio.objects.filter(pk=portfolio.pk).exists()
+
+
 def test_story_2_5_project_crud_with_client_and_portfolio(admin_client):
     client = ClientFactory.create(status=Client.Status.ACTIVE)
     portfolio = PortfolioFactory.create(workspace=WorkspaceFactory.create(client=client))
