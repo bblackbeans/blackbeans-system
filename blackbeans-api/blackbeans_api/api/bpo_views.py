@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 from datetime import time
+from decimal import Decimal
 from uuid import UUID
 
 from django.conf import settings
@@ -18,6 +20,10 @@ from blackbeans_api.api.permissions import IsAuthenticatedReadElseStaffOrAdminAr
 from blackbeans_api.api.responses import error_response
 from blackbeans_api.api.responses import success_response
 from blackbeans_api.api.utils import get_correlation_id
+from blackbeans_api.crm.models import Receivable
+from blackbeans_api.crm.services import generate_receivables
+from blackbeans_api.crm.services import line_installments
+from blackbeans_api.crm.services import line_total
 from blackbeans_api.governance.models import ClientContract
 from blackbeans_api.governance.models import ContractServiceLine
 from blackbeans_api.governance.models import Portfolio
@@ -25,18 +31,26 @@ from blackbeans_api.governance.models import Project
 from blackbeans_api.governance.models import ServiceCatalog
 from blackbeans_api.governance.models import Workspace
 
+CANCELLED_WITH_CONTRACT_NOTE = "Cancelada junto com a venda."
 
-def _resolve_producao_workspace() -> Workspace | None:
+
+def _normalize_name(value: str) -> str:
+    """Minusculas e sem acento: "Produção", "PRODUCAO" e "producao" viram o mesmo nome."""
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).strip().casefold()
+
+
+def _resolve_producao_workspace() -> Workspace:
+    """Workspace de Producao; cria se nao existir (ambiente novo nao pode travar o confirm)."""
     primary = (getattr(settings, "WORKSPACE_PRODUCAO_NAME", None) or "Produção").strip()
-    candidates = []
-    for name in (primary, "Produção", "Producao"):
-        if name and name not in candidates:
-            candidates.append(name)
-    for name in candidates:
-        workspace = Workspace.objects.filter(name__iexact=name).first()
-        if workspace is not None:
+    exact = Workspace.objects.filter(name__iexact=primary).order_by("created_at").first()
+    if exact is not None:
+        return exact
+    targets = {_normalize_name(primary), _normalize_name("Produção")}
+    for workspace in Workspace.objects.order_by("created_at").only("id", "name"):
+        if _normalize_name(workspace.name) in targets:
             return workspace
-    return None
+    return Workspace.objects.create(name=primary)
 
 
 def _line_to_representation(line: ContractServiceLine) -> dict:
@@ -44,10 +58,17 @@ def _line_to_representation(line: ContractServiceLine) -> dict:
         "id": str(line.pk),
         "service_id": str(line.service_id),
         "service_name": line.service.name,
+        "sid_code": line.sid_code,
+        "custom_title": line.custom_title,
+        "deliverables": line.deliverables,
+        "sla_days": line.sla_days,
+        "first_due_date": line.first_due_date.isoformat() if line.first_due_date else None,
         "service_type": line.service_type,
         "recurrence": line.recurrence,
         "recurrence_other": line.recurrence_other,
         "amount": str(line.amount),
+        "installments": line_installments(line),
+        "total_amount": str(line_total(line)),
         "starts_on": line.starts_on.isoformat() if line.starts_on else None,
         "ends_on": line.ends_on.isoformat() if line.ends_on else None,
         "notes": line.notes,
@@ -55,6 +76,8 @@ def _line_to_representation(line: ContractServiceLine) -> dict:
 
 
 def _contract_to_representation(contract: ClientContract) -> dict:
+    lines = list(contract.service_lines.select_related("service").order_by("created_at"))
+    total = sum((line_total(line) for line in lines), Decimal("0"))
     return {
         "id": str(contract.pk),
         "client_id": str(contract.client_id),
@@ -66,10 +89,23 @@ def _contract_to_representation(contract: ClientContract) -> dict:
         "payment_other": contract.payment_other,
         "status": contract.status,
         "notes": contract.notes,
+        "project_code": contract.project_code,
+        "pipeline_stage": contract.pipeline_stage,
+        "has_cbs": contract.has_cbs,
+        "emits_debit_note": contract.emits_debit_note,
+        "contract_body": contract.contract_body,
+        "electronic_acceptance": contract.electronic_acceptance,
+        "auth_method": contract.auth_method,
+        "custom_clauses": contract.custom_clauses,
+        "signature_emails": contract.signature_emails,
+        "signed_at": contract.signed_at.isoformat().replace("+00:00", "Z") if contract.signed_at else None,
+        "seal_hash": contract.seal_hash,
+        "total_amount": str(total.quantize(Decimal("0.01"))),
+        "client_cnpj": contract.client.cnpj,
         "created_by": contract.created_by_id,
         "created_at": contract.created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": contract.updated_at.isoformat().replace("+00:00", "Z"),
-        "service_lines": [_line_to_representation(line) for line in contract.service_lines.select_related("service").all()],
+        "service_lines": [_line_to_representation(line) for line in lines],
     }
 
 
@@ -222,6 +258,14 @@ class ContractDetailView(APIView):
                 details={},
                 http_status=status.HTTP_404_NOT_FOUND,
             )
+        if contract.signed_at:
+            return error_response(
+                correlation_id=correlation_id,
+                code="contract_signed",
+                message="Contrato assinado nao pode ser excluido (mantem a trilha de assinatura). Cancele se preciso.",
+                details={},
+                http_status=status.HTTP_409_CONFLICT,
+            )
         if contract.status == ClientContract.Status.ACTIVE:
             return error_response(
                 correlation_id=correlation_id,
@@ -266,20 +310,8 @@ class ContractConfirmView(APIView):
                 http_status=status.HTTP_409_CONFLICT,
             )
 
-        workspace = _resolve_producao_workspace()
-        if workspace is None:
-            return error_response(
-                correlation_id=correlation_id,
-                code="workspace_producao_not_found",
-                message=(
-                    "Workspace de Producao nao encontrado. "
-                    "Crie um workspace com o nome configurado em WORKSPACE_PRODUCAO_NAME."
-                ),
-                details={},
-                http_status=status.HTTP_409_CONFLICT,
-            )
-
         with transaction.atomic():
+            workspace = _resolve_producao_workspace()
             portfolio, _ = Portfolio.objects.get_or_create(
                 workspace=workspace,
                 name=contract.client.name,
@@ -305,7 +337,17 @@ class ContractConfirmView(APIView):
                 created_projects.append(project)
 
             contract.status = ClientContract.Status.ACTIVE
-            contract.save(update_fields=["status", "updated_at"])
+            update_fields = ["status", "updated_at"]
+            # Confirmada sem assinatura: sai das etapas iniciais, mas "Assinado" so com signed_at.
+            if not contract.signed_at and contract.pipeline_stage in {
+                ClientContract.PipelineStage.PROSPECTING,
+                ClientContract.PipelineStage.PROPOSAL,
+            }:
+                contract.pipeline_stage = ClientContract.PipelineStage.REVIEW
+                update_fields.append("pipeline_stage")
+            contract.save(update_fields=update_fields)
+            # Uma cobranca por parcela; linhas que ja tem cobranca sao puladas (reconfirmar nao duplica).
+            receivables_created = generate_receivables(contract)
 
         return success_response(
             correlation_id=correlation_id,
@@ -313,6 +355,7 @@ class ContractConfirmView(APIView):
                 "contract": _contract_to_representation(contract),
                 "workspace_id": str(workspace.pk),
                 "portfolio_id": str(portfolio.pk),
+                "receivables_created": len(receivables_created),
                 "projects_created": [
                     {"id": str(project.pk), "name": project.name, "contract_line_id": str(project.contract_line_id)}
                     for project in created_projects
@@ -336,8 +379,15 @@ class ContractCancelView(APIView):
                 details={},
                 http_status=status.HTTP_404_NOT_FOUND,
             )
-        contract.status = ClientContract.Status.CANCELLED
-        contract.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            contract.status = ClientContract.Status.CANCELLED
+            contract.save(update_fields=["status", "updated_at"])
+            # cobrancas em aberto deixam de valer; reativar a venda devolve para pendente
+            contract.receivables.filter(status=Receivable.Status.PENDING).update(
+                status=Receivable.Status.CANCELLED,
+                notes=CANCELLED_WITH_CONTRACT_NOTE,
+                updated_at=timezone.now(),
+            )
         return success_response(correlation_id=correlation_id, data={"contract": _contract_to_representation(contract)})
 
 
@@ -365,7 +415,12 @@ class ContractReactivateView(APIView):
                 http_status=status.HTTP_409_CONFLICT,
             )
         has_projects = Project.objects.filter(contract_line__contract=contract).exists()
-        contract.status = ClientContract.Status.ACTIVE if has_projects else ClientContract.Status.SUBMITTED
-        contract.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            contract.status = ClientContract.Status.ACTIVE if has_projects else ClientContract.Status.SUBMITTED
+            contract.save(update_fields=["status", "updated_at"])
+            contract.receivables.filter(
+                status=Receivable.Status.CANCELLED,
+                notes=CANCELLED_WITH_CONTRACT_NOTE,
+            ).update(status=Receivable.Status.PENDING, notes="", updated_at=timezone.now())
         return success_response(correlation_id=correlation_id, data={"contract": _contract_to_representation(contract)})
 

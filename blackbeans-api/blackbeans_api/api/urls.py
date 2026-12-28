@@ -9,6 +9,11 @@ from blackbeans_api.api.auth_views import Auth2FAEnrollStartView
 from blackbeans_api.api.auth_views import Auth2FASettingsView
 from blackbeans_api.api.password_reset_views import PasswordResetConfirmView
 from blackbeans_api.api.password_reset_views import PasswordResetRequestView
+from blackbeans_api.api.automations_views import AutomationCatalogView
+from blackbeans_api.api.automations_views import AutomationDetailView
+from blackbeans_api.api.automations_views import AutomationListCreateView
+from blackbeans_api.api.automations_views import AutomationRunNowView
+from blackbeans_api.api.automations_views import AutomationRunsView
 from blackbeans_api.api.agents_views import AgentListView
 from blackbeans_api.api.agents_views import AgentRunDetailView
 from blackbeans_api.api.agents_views import AgentRunListView
@@ -70,6 +75,19 @@ from blackbeans_api.api.feedback_views import ProblemReportDetailView
 from blackbeans_api.api.feedback_views import ProblemReportFeedbackCreateView
 from blackbeans_api.api.feedback_views import ProblemReportsListView
 from blackbeans_api.api.feedback_views import ProblemReportsSummaryView
+from blackbeans_api.api.crm_views import BillingSettingsView
+from blackbeans_api.api.crm_views import ContractDocumentView
+from blackbeans_api.api.crm_views import ContractReceivablesGenerateView
+from blackbeans_api.api.crm_views import ContractSignatureView
+from blackbeans_api.api.crm_views import ContractTemplateDetailView
+from blackbeans_api.api.crm_views import ContractTemplateListCreateView
+from blackbeans_api.api.crm_views import CrmDashboardView
+from blackbeans_api.api.crm_views import ExpenseDetailView
+from blackbeans_api.api.crm_views import ExpenseListCreateView
+from blackbeans_api.api.crm_views import ReceivableDetailView
+from blackbeans_api.api.crm_views import ReceivableListCreateView
+from blackbeans_api.api.crm_views import RevenueGoalDetailView
+from blackbeans_api.api.crm_views import RevenueGoalListCreateView
 from blackbeans_api.api.bpo_views import ContractCancelView
 from blackbeans_api.api.bpo_views import ContractConfirmView
 from blackbeans_api.api.bpo_views import ContractReactivateView
@@ -156,6 +174,23 @@ from blackbeans_api.api.users_views import MeWorkspaceAccessView
 urlpatterns = [
     path("services", ServiceCatalogListCreateView.as_view(), name="services-list-create"),
     path("services/<uuid:service_id>", ServiceCatalogDetailView.as_view(), name="services-detail"),
+    path("crm/settings", BillingSettingsView.as_view(), name="crm-settings"),
+    path("crm/dashboard", CrmDashboardView.as_view(), name="crm-dashboard"),
+    path("crm/templates", ContractTemplateListCreateView.as_view(), name="crm-templates"),
+    path("crm/templates/<uuid:pk>", ContractTemplateDetailView.as_view(), name="crm-template-detail"),
+    path("crm/contracts/<uuid:contract_id>/document", ContractDocumentView.as_view(), name="crm-contract-document"),
+    path("crm/contracts/<uuid:contract_id>/signatures", ContractSignatureView.as_view(), name="crm-contract-signatures"),
+    path(
+        "crm/contracts/<uuid:contract_id>/receivables/generate",
+        ContractReceivablesGenerateView.as_view(),
+        name="crm-contract-receivables-generate",
+    ),
+    path("crm/receivables", ReceivableListCreateView.as_view(), name="crm-receivables"),
+    path("crm/receivables/<uuid:pk>", ReceivableDetailView.as_view(), name="crm-receivable-detail"),
+    path("crm/expenses", ExpenseListCreateView.as_view(), name="crm-expenses"),
+    path("crm/expenses/<uuid:pk>", ExpenseDetailView.as_view(), name="crm-expense-detail"),
+    path("crm/goals", RevenueGoalListCreateView.as_view(), name="crm-goals"),
+    path("crm/goals/<uuid:pk>", RevenueGoalDetailView.as_view(), name="crm-goal-detail"),
     path("contracts", ContractListCreateView.as_view(), name="contracts-list-create"),
     path("contracts/<uuid:contract_id>", ContractDetailView.as_view(), name="contracts-detail"),
     path("contracts/<uuid:contract_id>/confirm", ContractConfirmView.as_view(), name="contracts-confirm"),
@@ -238,6 +273,12 @@ urlpatterns = [
     path("notifications/unsubscribe", NotificationUnsubscribeView.as_view(), name="notifications-unsubscribe"),
     path("notifications/<uuid:notification_id>/read", NotificationReadView.as_view(), name="notifications-read"),
     path("notifications/deadline-scan", NotificationsDeadlineScanView.as_view(), name="notifications-deadline-scan"),
+    path("automations", AutomationListCreateView.as_view(), name="automations-list"),
+    path("automations/catalog", AutomationCatalogView.as_view(), name="automations-catalog"),
+    path("automations/runs", AutomationRunsView.as_view(), name="automations-runs-all"),
+    path("automations/<uuid:automation_id>", AutomationDetailView.as_view(), name="automations-detail"),
+    path("automations/<uuid:automation_id>/runs", AutomationRunsView.as_view(), name="automations-runs"),
+    path("automations/<uuid:automation_id>/run", AutomationRunNowView.as_view(), name="automations-run-now"),
     path("agents", AgentListView.as_view(), name="agents-list"),
     path("agents/<slug:slug>/runs", AgentRunListView.as_view(), name="agents-runs"),
     path("agents/<slug:slug>/runs/<uuid:run_id>", AgentRunDetailView.as_view(), name="agents-run-detail"),
