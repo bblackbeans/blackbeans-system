@@ -526,6 +526,25 @@ class WorkspaceDetailView(APIView):
 
         serializer = WorkspaceWriteSerializer(workspace, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        # Area ja vinculada a outro cliente: so troca o dono com confirmacao explicita.
+        new_client_id = serializer.validated_data.get("client_id")
+        if (
+            new_client_id is not None
+            and workspace.client_id is not None
+            and str(workspace.client_id) != str(new_client_id)
+            and request.data.get("replace_client") is not True
+        ):
+            current = workspace.client
+            return error_response(
+                correlation_id=correlation_id,
+                code="workspace_has_other_client",
+                message=(
+                    f'A area "{workspace.name}" ja pertence ao cliente "{current.name}". '
+                    "Confirme a troca para mover a area para o novo cliente."
+                ),
+                details={"current_client_id": str(current.pk), "current_client_name": current.name},
+                http_status=status.HTTP_409_CONFLICT,
+            )
         before = workspace_to_representation(workspace)
         serializer.save()
         log_audit_event(

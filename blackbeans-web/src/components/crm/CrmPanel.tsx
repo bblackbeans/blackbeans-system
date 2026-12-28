@@ -581,7 +581,8 @@ function PipelineSection({ token, canSales, onOpenDocument, onEditContract, onNe
     });
   }, [contracts, search]);
 
-  const columnOf = (c: CrmContract) => (isContracted(c) ? "signed" : c.pipeline_stage);
+  // Regra unica: coluna = pipeline_stage; "Contrato assinado" so com assinatura registrada (signed_at).
+  const columnOf = (c: CrmContract) => (c.signed_at ? "signed" : c.pipeline_stage === "signed" ? "review" : c.pipeline_stage);
 
   const moveStage = async (contract: CrmContract, stage: string) => {
     const response = await apiRequest(`/contracts/${contract.id}`, {
@@ -653,6 +654,11 @@ function PipelineSection({ token, canSales, onOpenDocument, onEditContract, onNe
                         </Tag>
                       ))}
                     </div>
+                    {c.status === "active" && !c.signed_at ? (
+                      <Tag color="blue" style={{ marginBottom: 4 }}>
+                        Ativa · sem assinatura
+                      </Tag>
+                    ) : null}
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {[
                         c.emits_invoice ? "NF" : null,
@@ -665,7 +671,7 @@ function PipelineSection({ token, canSales, onOpenDocument, onEditContract, onNe
                     </Typography.Text>
                     {canSales ? (
                       <Space wrap style={{ marginTop: 8 }}>
-                        {!isContracted(c) ? (
+                        {!c.signed_at ? (
                           <Select
                             size="small"
                             value={c.pipeline_stage}
@@ -678,7 +684,7 @@ function PipelineSection({ token, canSales, onOpenDocument, onEditContract, onNe
                           />
                         ) : null}
                         <Button size="small" icon={<SafetyCertificateOutlined />} onClick={() => onOpenDocument(c.id)}>
-                          {isContracted(c) ? "Contrato" : "Minuta / assinar"}
+                          {c.signed_at ? "Contrato" : "Minuta / assinar"}
                         </Button>
                         <Button size="small" icon={<EditOutlined />} onClick={() => onEditContract(c.id)}>
                           Editar
@@ -860,7 +866,7 @@ function DocumentsSection({ token, canBilling, documentContractId, onOpenDocumen
                 .filter((c) => c.status !== "cancelled")
                 .map((c) => ({
                   value: c.id,
-                  label: `${c.project_code ?? "-"} · ${c.client_name} (${isContracted(c) ? "assinado" : "pendente"}) — ${formatBRL(c.total_amount)}`,
+                  label: `${c.project_code ?? "-"} · ${c.client_name} (${c.signed_at ? "assinado" : "pendente"}) — ${formatBRL(c.total_amount)}`,
                 }))}
             />
           </Col>
@@ -876,7 +882,7 @@ function DocumentsSection({ token, canBilling, documentContractId, onOpenDocumen
               <Button icon={<PrinterOutlined />} disabled={!shownText} onClick={() => printText(contract?.project_code ?? "Contrato", `${shownText}\n\nSelo SHA-256: ${shownHash}`)}>
                 Imprimir / PDF
               </Button>
-              {canBilling && contract?.signed_at ? (
+              {canBilling && (contract?.signed_at || contract?.status === "active") ? (
                 <Button onClick={() => void generateReceivables()}>Gerar cobrancas</Button>
               ) : null}
             </Space>

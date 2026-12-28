@@ -37,4 +37,5 @@ RUN mkdir -p /app/staticfiles /app/blackbeans_api/media \
 USER django
 
 EXPOSE 5000
-CMD ["sh", "-c", "python manage.py collectstatic --noinput && gunicorn config.wsgi --bind 0.0.0.0:5000 --chdir=/app"]
+# So a API migra (worker/MCP usam outro comando): evita corrida entre containers.
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi --bind 0.0.0.0:5000 --chdir=/app"]

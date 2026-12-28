@@ -68,6 +68,18 @@ class ContractServiceLineSerializer(serializers.ModelSerializer):
         return attrs
 
 
+def _with_catalog_defaults(data: dict) -> dict:
+    """Linha nova sem SLA/entregaveis herda do servico do catalogo."""
+    service = data.get("service")
+    if service is None:
+        return data
+    if data.get("sla_days") is None and service.sla_days is not None:
+        data["sla_days"] = service.sla_days
+    if not str(data.get("deliverables") or "").strip() and service.deliverables:
+        data["deliverables"] = service.deliverables
+    return data
+
+
 class ClientContractSerializer(serializers.ModelSerializer):
     service_lines = ContractServiceLineSerializer(many=True, write_only=True, min_length=1)
 
@@ -130,7 +142,7 @@ class ClientContractSerializer(serializers.ModelSerializer):
             contract = ClientContract.objects.create(**validated_data)
             for line in lines:
                 line.pop("id", None)
-                ContractServiceLine.objects.create(contract=contract, **line)
+                ContractServiceLine.objects.create(contract=contract, **_with_catalog_defaults(line))
             ensure_codes(contract)
         return contract
 
@@ -149,7 +161,7 @@ class ClientContractSerializer(serializers.ModelSerializer):
                     line_id = data.pop("id", None)
                     current = existing.get(str(line_id)) if line_id else None
                     if current is None:
-                        ContractServiceLine.objects.create(contract=instance, **data)
+                        ContractServiceLine.objects.create(contract=instance, **_with_catalog_defaults(data))
                         continue
                     kept.add(str(current.pk))
                     for key, value in data.items():
